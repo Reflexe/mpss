@@ -13,10 +13,8 @@
 #include <memory>
 #include <ncrypt.h>
 #include <optional>
-#include <random>
 #include <string>
 #include <tbs.h>
-#include <vector>
 
 namespace
 {
@@ -219,6 +217,39 @@ VirtualIsolation GetVirtualIsolation(NCRYPT_KEY_HANDLE key_handle)
     return VirtualIsolation::indeterminate;
 }
 
+// The tier of a key the platform provider holds. Holding the key places it in the TPM, provided the
+// provider reports that it is hardware; one that does not, or cannot say, holds keys of unknown
+// protection.
+mpss::StorageTier GetPlatformProviderTier()
+{
+    const NCRYPT_PROV_HANDLE provider_handle = GetProvider(tpm_provider_name, /* speculative */ true);
+    if (0 == provider_handle)
+    {
+        mpss::utils::log_warning("Could not confirm that the TPM provider is hardware: {}", mpss::get_error());
+        return mpss::StorageTier::unknown;
+    }
+    SCOPE_GUARD(::NCryptFreeObject(provider_handle));
+
+    DWORD impl_type = 0;
+    DWORD output_size = 0;
+    const SECURITY_STATUS status =
+        ::NCryptGetProperty(provider_handle, NCRYPT_IMPL_TYPE_PROPERTY, reinterpret_cast<PBYTE>(&impl_type),
+                            sizeof(impl_type), &output_size, /* dwFlags */ 0);
+    if (ERROR_SUCCESS != status)
+    {
+        mpss::utils::log_warning("NCryptGetProperty (implementation type) failed with error code {}.",
+                                 mpss::utils::to_hex(status));
+        return mpss::StorageTier::unknown;
+    }
+    if (0 == (impl_type & NCRYPT_IMPL_HARDWARE_FLAG))
+    {
+        mpss::utils::log_warning("The TPM provider does not report that it is hardware.");
+        return mpss::StorageTier::unknown;
+    }
+
+    return mpss::StorageTier::windows_tpm;
+}
+
 // Whether a key permits export of its private key. MPSS creates keys that prohibit it, so a key
 // that allows it was put there by something else and its private material may be held elsewhere.
 // The archiving flags count as permitting it: they allow the private key to be exported once.
@@ -283,7 +314,7 @@ OpenKeyResult GetKey(std::string_view name, mpss::StorageTier *storage_tier)
     // constrains the verdict when the ladder found nothing at all.
     if (found == tpm_key.status)
     {
-        *storage_tier = mpss::StorageTier::windows_tpm;
+        *storage_tier = GetPlatformProviderTier();
         return tpm_key;
     }
 
@@ -533,7 +564,7 @@ using enum Algorithm;
 
 using TryOpenKeyResult = mpss::impl::KeyProbeResult<std::unique_ptr<KeyPair>>;
 
-TryOpenKeyResult try_open_key(std::string_view name, MinimumIsolation minimum = MinimumIsolation::software)
+TryOpenKeyResult try_open_key(std::string_view name)
 {
     using enum mpss::impl::KeyProbeStatus;
 
@@ -568,12 +599,6 @@ TryOpenKeyResult try_open_key(std::string_view name, MinimumIsolation minimum = 
         }
     });
 
-    if (!meets_minimum_isolation(storage_tier, minimum))
-    {
-        mpss::utils::log_and_set_error("Key '{}' does not meet the requested minimum isolation.", name);
-        return {.status = operational_error, .value = nullptr};
-    }
-
     // The key store is shared, so a name can be held by a key this backend did not create. MPSS
     // prohibits private key export on every key it creates, and a key that permits it cannot offer
     // the guarantee this backend exists to provide: its private material may already be held
@@ -607,31 +632,21 @@ TryOpenKeyResult try_open_key(std::string_view name, MinimumIsolation minimum = 
             .value = std::make_unique<WindowsKeyPair>(name, algorithm, key_handle, storage_tier, generation)};
 }
 
-std::unique_ptr<KeyPair> open_key(std::string_view name, MinimumIsolation minimum)
+std::unique_ptr<KeyPair> open_key(std::string_view name)
 {
-    if (!is_valid_minimum_isolation(minimum))
-    {
-        mpss::utils::log_and_set_error("Invalid minimum isolation.");
-        return nullptr;
-    }
     if (name.empty())
     {
         mpss::utils::log_and_set_error("Key name cannot be empty.");
         return {};
     }
 
-    TryOpenKeyResult result = try_open_key(name, minimum);
+    TryOpenKeyResult result = try_open_key(name);
     if (mpss::impl::KeyProbeStatus::not_found == result.status)
     {
         mpss::utils::log_debug("Key '{}' not found.", name);
     }
 
     return std::move(result.value);
-}
-
-std::unique_ptr<KeyPair> open_key(std::string_view name)
-{
-    return open_key(name, MinimumIsolation::software);
 }
 
 bool delete_key(std::string_view name)
@@ -693,11 +708,6 @@ bool delete_key(std::string_view name)
 std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, KeyPolicy policy,
                                     MinimumIsolation minimum)
 {
-    if (!is_valid_minimum_isolation(minimum))
-    {
-        mpss::utils::log_and_set_error("Invalid minimum isolation.");
-        return nullptr;
-    }
     const std::string key_name{name};
     if (key_name.empty())
     {
@@ -744,7 +754,7 @@ std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, 
         bool verify_virtual_isolation;
     };
 
-    // Strongest protection first: the first provider that creates a key wins.
+    // Strongest protection first: the first provider that meets the minimum and creates a key wins.
     static constexpr std::array create_providers = {
         key_storage_provider{CreateKeyTpm, StorageTier::windows_tpm, false},
         key_storage_provider{CreateKeyVbs, StorageTier::windows_vbs, true},
@@ -770,34 +780,53 @@ std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, 
         const NCRYPT_KEY_HANDLE key_handle = created.value;
         if (0 != key_handle)
         {
+            // A key this call will not return must not stay stored under the name.
+            const auto discard = [&name, key_handle](const std::string &reason) -> std::unique_ptr<KeyPair> {
+                const SECURITY_STATUS status = ::NCryptDeleteKey(key_handle, /* dwFlags */ 0);
+                if (ERROR_SUCCESS != status)
+                {
+                    ::NCryptFreeObject(key_handle);
+                    mpss::utils::log_and_set_error("{} Deleting it failed with error code {}, so it remains stored "
+                                                   "under the name until it is deleted.",
+                                                   reason, mpss::utils::to_hex(status));
+                    return nullptr;
+                }
+                utils::invalidate_key_generation(name);
+                mpss::utils::log_and_set_error("{}", reason);
+                return nullptr;
+            };
+
             StorageTier storage_tier = provider.storage_tier;
+            if (StorageTier::windows_tpm == storage_tier)
+            {
+                storage_tier = GetPlatformProviderTier();
+            }
 
             if (provider.verify_virtual_isolation)
             {
                 const VirtualIsolation isolation = GetVirtualIsolation(key_handle);
+                if (VirtualIsolation::indeterminate == isolation)
+                {
+                    return discard(std::format("Could not establish the protection of created key '{}': {}", name,
+                                               mpss::get_error()));
+                }
                 if (VirtualIsolation::not_isolated == isolation)
                 {
                     // The key was created but is not isolated, so it is reported as what it is.
                     storage_tier = StorageTier::windows_software;
                 }
-                if (VirtualIsolation::indeterminate == isolation || !meets_minimum_isolation(storage_tier, minimum))
+            }
+
+            if (!meets_minimum_isolation(storage_tier, minimum))
+            {
+                std::string reason = std::format(
+                    "Created key '{}' is stored in {}, which does not meet the requested minimum isolation.", name,
+                    get_storage_tier_info(storage_tier).description);
+                if (!errors.empty())
                 {
-                    const std::string reason =
-                        VirtualIsolation::indeterminate == isolation
-                            ? mpss::get_error()
-                            : std::format("Created key '{}' does not meet the requested minimum isolation.", name);
-                    const SECURITY_STATUS status = ::NCryptDeleteKey(key_handle, /* dwFlags */ 0);
-                    if (ERROR_SUCCESS != status)
-                    {
-                        ::NCryptFreeObject(key_handle);
-                        mpss::utils::log_and_set_error("{} Cleanup failed with error code {}.", reason,
-                                                       mpss::utils::to_hex(status));
-                        return nullptr;
-                    }
-                    utils::invalidate_key_generation(name);
-                    mpss::utils::log_and_set_error("{}", reason);
-                    return nullptr;
+                    reason += " Stronger storage was unavailable: " + errors;
                 }
+                return discard(reason);
             }
 
             mpss::utils::log_trace("Key '{}' created with '{}' storage.", name,
@@ -825,40 +854,6 @@ std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, 
     mpss::utils::log_and_set_error("Failed to create key '{}': {}", name, errors);
 
     return nullptr;
-}
-
-std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, KeyPolicy policy)
-{
-    return create_key(name, algorithm, policy, MinimumIsolation::software);
-}
-
-bool is_algorithm_available(Algorithm algorithm, MinimumIsolation minimum)
-{
-    const AlgorithmInfo info = get_algorithm_info(algorithm);
-    if (0 == info.key_bits || !is_valid_minimum_isolation(minimum))
-    {
-        return false;
-    }
-
-    std::random_device random;
-    const std::string name = std::format("MPSS_TEST_KEY_{:08x}{:08x}_CAN_DELETE", random(), random());
-    SCOPE_GUARD({ mpss::utils::clear_error(); });
-
-    auto key = KeyPair::Create(KeyLocation{.backend_name = "os", .name = name, .device_id = std::nullopt}, algorithm,
-                               KeyPolicy::none, minimum);
-    if (!key)
-    {
-        return false;
-    }
-    const std::vector<std::byte> hash(info.hash_bits / 8, static_cast<std::byte>('a'));
-    const std::size_t size = key->sign_hash(hash, {});
-    bool available = false;
-    if (0 != size)
-    {
-        std::vector<std::byte> signature(size);
-        available = 0 != key->sign_hash(hash, signature);
-    }
-    return key->delete_key() && available;
 }
 
 bool verify(std::span<const std::byte> hash, std::span<const std::byte> public_key, Algorithm algorithm,

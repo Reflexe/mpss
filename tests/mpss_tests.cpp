@@ -252,6 +252,56 @@ void ReopenReportsTheSameProtection(Algorithm algorithm, std::string_view suffix
     ASSERT_TRUE(reopened_handle->delete_key());
 }
 
+// A key is opened at a minimum exactly when its storage tier meets it, and a key created at a
+// minimum meets it or is not left behind. Which tier a key lands in depends on the machine, so the
+// expectations follow from the tier the key reports, and this holds on every backend.
+void MinimumIsolationIsEnforced(Algorithm algorithm, std::string_view suffix)
+{
+    if (!mpss::is_algorithm_available(algorithm))
+    {
+        GTEST_SKIP() << "Algorithm not supported by current backend";
+    }
+
+    using enum mpss::MinimumIsolation;
+    const std::string key_name = test_key_name("test_minimum_"s + suffix.data());
+    MPSS::DeleteKey(key_name);
+    SCOPE_GUARD(MPSS::DeleteKey(key_name));
+
+    mpss::StorageTier tier = mpss::StorageTier::unknown;
+    {
+        std::unique_ptr<mpss::KeyPair> handle = MPSS::CreateKey(key_name, algorithm);
+        ASSERT_NE(nullptr, handle);
+        tier = handle->key_info().storage_tier;
+    }
+
+    for (const mpss::MinimumIsolation minimum : {software, mixed, hardware})
+    {
+        const std::unique_ptr<mpss::KeyPair> handle = mpss::KeyPair::Open(key_name, minimum);
+        EXPECT_EQ(mpss::meets_minimum_isolation(tier, minimum), nullptr != handle)
+            << "minimum " << static_cast<int>(minimum);
+    }
+
+    // An open refused for its minimum leaves the key stored.
+    std::unique_ptr<mpss::KeyPair> stored = mpss::KeyPair::Open(key_name);
+    ASSERT_NE(nullptr, stored);
+    ASSERT_TRUE(stored->delete_key());
+
+    for (const mpss::MinimumIsolation minimum : {mixed, hardware})
+    {
+        std::unique_ptr<mpss::KeyPair> created =
+            mpss::KeyPair::Create(key_name, algorithm, mpss::KeyPolicy::none, minimum);
+        if (nullptr == created)
+        {
+            EXPECT_TRUE(mpss::has_error());
+            EXPECT_EQ(nullptr, mpss::KeyPair::Open(key_name)) << "minimum " << static_cast<int>(minimum);
+            continue;
+        }
+        EXPECT_TRUE(mpss::meets_minimum_isolation(created->key_info().storage_tier, minimum))
+            << "minimum " << static_cast<int>(minimum);
+        ASSERT_TRUE(created->delete_key());
+    }
+}
+
 // Releasing one handle must not disturb another handle open on the same name. A handle may be
 // released explicitly and is released again when it is destroyed, so the second release must not
 // give up a hold the first one already gave up.
@@ -545,16 +595,17 @@ TEST(StorageTiers, OnlySecureHardwareTiersClaimHardwareBacking)
     }
 }
 
-// Scenario: every reported tier is compared with each requested minimum, including unknown.
-// Expected behavior: unknown counts only as software; mixed and hardware follow tier, not the legacy bool.
+// Scenario: every tier is compared with each minimum, as are a tier this build does not know and a
+// value that is not a level.
+// Expected behavior: mixed and hardware follow the tier rather than its hardware backing; an unknown
+// tier meets only software, and no tier meets a value that is not a level.
 TEST(StorageTiers, MinimumIsolationUsesTierNotHardwareFlag)
 {
     using enum mpss::StorageTier;
-    for (const auto tier :
-         {unknown, windows_software, windows_vbs, windows_tpm, apple_keychain, apple_secure_enclave, android_software,
-          android_unknown_secure, android_trusted_environment, android_strongbox, yubikey_piv})
+    for (const mpss::StorageTierInfo &info : mpss::storage_tiers)
     {
-        EXPECT_TRUE(mpss::meets_minimum_isolation(tier, mpss::MinimumIsolation::software));
+        EXPECT_TRUE(mpss::meets_minimum_isolation(info.tier, mpss::MinimumIsolation::software));
+        EXPECT_FALSE(mpss::meets_minimum_isolation(info.tier, mpss::MinimumIsolation::count));
     }
     for (const auto tier : {windows_vbs, windows_tpm, apple_secure_enclave, android_unknown_secure,
                             android_trusted_environment, android_strongbox, yubikey_piv})
@@ -574,24 +625,34 @@ TEST(StorageTiers, MinimumIsolationUsesTierNotHardwareFlag)
     {
         EXPECT_FALSE(mpss::meets_minimum_isolation(tier, mpss::MinimumIsolation::hardware));
     }
-    EXPECT_FALSE(mpss::meets_minimum_isolation(static_cast<mpss::StorageTier>(255), mpss::MinimumIsolation::software));
+    EXPECT_TRUE(mpss::meets_minimum_isolation(static_cast<mpss::StorageTier>(255), mpss::MinimumIsolation::software));
+    EXPECT_FALSE(mpss::meets_minimum_isolation(static_cast<mpss::StorageTier>(255), mpss::MinimumIsolation::mixed));
 }
 
-// Scenario: callers supply an enum value outside the three supported minimums.
-// Expected behavior: create, open, and availability reject it rather than reaching a backend.
-TEST(StorageTiers, InvalidMinimumFailsAtPublicBoundary)
+// Scenario: callers supply a value that is not a level, including with a backend that does not exist.
+// Expected behavior: create, open, and availability reject it as an invalid minimum before
+// resolving where the key would be.
+TEST_F(MPSS, InvalidMinimumFailsAtPublicBoundary)
 {
     const auto invalid = static_cast<mpss::MinimumIsolation>(255);
-    const mpss::KeyLocation location{.backend_name = "os", .name = "invalid_minimum", .device_id = std::nullopt};
+    const std::string key_name = test_key_name("invalid_minimum");
+    const mpss::KeyLocation location{.backend_name = "os", .name = key_name, .device_id = std::nullopt};
+    const std::string invalid_minimum = "Invalid minimum isolation level.";
+
     EXPECT_EQ(nullptr,
               mpss::KeyPair::Create(location, mpss::Algorithm::ecdsa_secp256r1_sha256, mpss::KeyPolicy::none, invalid));
-    EXPECT_TRUE(mpss::has_error());
+    EXPECT_EQ(invalid_minimum, mpss::get_error());
     EXPECT_EQ(nullptr, mpss::KeyPair::Open(location, invalid));
-    EXPECT_TRUE(mpss::has_error());
+    EXPECT_EQ(invalid_minimum, mpss::get_error());
+    EXPECT_EQ(nullptr, mpss::KeyPair::Create(key_name, mpss::Algorithm::ecdsa_secp256r1_sha256, "no_such_backend",
+                                             mpss::KeyPolicy::none, invalid));
+    EXPECT_EQ(invalid_minimum, mpss::get_error());
+    EXPECT_EQ(nullptr, mpss::KeyPair::Open(key_name, "no_such_backend", invalid));
+    EXPECT_EQ(invalid_minimum, mpss::get_error());
     EXPECT_FALSE(mpss::is_algorithm_available(mpss::Algorithm::ecdsa_secp256r1_sha256, invalid));
-    EXPECT_TRUE(mpss::has_error());
+    EXPECT_EQ(invalid_minimum, mpss::get_error());
     EXPECT_TRUE(mpss::get_available_algorithms(invalid).empty());
-    EXPECT_TRUE(mpss::has_error());
+    EXPECT_EQ(invalid_minimum, mpss::get_error());
 }
 
 TEST_F(MPSS, ReopenReportsTheSameProtection256)
@@ -607,6 +668,21 @@ TEST_F(MPSS, ReopenReportsTheSameProtection384)
 TEST_F(MPSS, ReopenReportsTheSameProtection521)
 {
     ReopenReportsTheSameProtection(ecdsa_secp521r1_sha512, "521");
+}
+
+TEST_F(MPSS, MinimumIsolationIsEnforced256)
+{
+    MinimumIsolationIsEnforced(ecdsa_secp256r1_sha256, "256");
+}
+
+TEST_F(MPSS, MinimumIsolationIsEnforced384)
+{
+    MinimumIsolationIsEnforced(ecdsa_secp384r1_sha384, "384");
+}
+
+TEST_F(MPSS, MinimumIsolationIsEnforced521)
+{
+    MinimumIsolationIsEnforced(ecdsa_secp521r1_sha512, "521");
 }
 
 TEST_F(MPSS, ReleaseDoesNotDisturbAnotherHandle256)

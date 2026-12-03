@@ -21,11 +21,11 @@ class YubiKeyBackend : public Backend
     const char *name() const override;
 
     [[nodiscard]]
-    bool is_algorithm_available(Algorithm algorithm) const override;
+    bool is_algorithm_available(Algorithm algorithm, MinimumIsolation minimum) const override;
 
     [[nodiscard]]
-    std::unique_ptr<KeyPair> create_key(const KeyLocation &location, Algorithm algorithm,
-                                        KeyPolicy policy) const override;
+    std::unique_ptr<KeyPair> create_key(const KeyLocation &location, Algorithm algorithm, KeyPolicy policy,
+                                        MinimumIsolation minimum) const override;
 
     [[nodiscard]]
     std::unique_ptr<KeyPair> open_key(const KeyLocation &location,

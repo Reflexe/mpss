@@ -294,17 +294,6 @@ class BackendRegistry
     }
 };
 
-bool is_algorithm_available(Algorithm algorithm)
-{
-    const std::shared_ptr<Backend> backend = BackendRegistry::Instance().get_default_backend();
-    if (nullptr == backend)
-    {
-        utils::log_and_set_error("No default backend available.");
-        return false;
-    }
-    return backend->is_algorithm_available(algorithm);
-}
-
 bool is_algorithm_available(Algorithm algorithm, MinimumIsolation minimum)
 {
     const std::shared_ptr<Backend> backend = BackendRegistry::Instance().get_default_backend();
@@ -316,17 +305,6 @@ bool is_algorithm_available(Algorithm algorithm, MinimumIsolation minimum)
     return backend->is_algorithm_available(algorithm, minimum);
 }
 
-bool is_algorithm_available(std::string_view backend_name, Algorithm algorithm)
-{
-    const std::shared_ptr<Backend> backend = BackendRegistry::Instance().get_backend(backend_name);
-    if (nullptr == backend)
-    {
-        utils::log_and_set_error("Backend '{}' not found.", backend_name);
-        return false;
-    }
-    return backend->is_algorithm_available(algorithm);
-}
-
 bool is_algorithm_available(std::string_view backend_name, Algorithm algorithm, MinimumIsolation minimum)
 {
     const std::shared_ptr<Backend> backend = BackendRegistry::Instance().get_backend(backend_name);
@@ -336,11 +314,6 @@ bool is_algorithm_available(std::string_view backend_name, Algorithm algorithm, 
         return false;
     }
     return backend->is_algorithm_available(algorithm, minimum);
-}
-
-std::unique_ptr<KeyPair> create_key(const KeyLocation &location, Algorithm algorithm, KeyPolicy policy)
-{
-    return create_key(location, algorithm, policy, MinimumIsolation::software);
 }
 
 std::unique_ptr<KeyPair> create_key(const KeyLocation &location, Algorithm algorithm, KeyPolicy policy,
@@ -368,18 +341,35 @@ std::unique_ptr<KeyPair> create_key(const KeyLocation &location, Algorithm algor
     // Allocate metadata before the backend can persist a key; recording it afterwards only moves the string.
     std::string recorded_name = name;
     auto key = backend->create_key(location, algorithm, policy, minimum);
-    if (nullptr != key)
+    if (nullptr == key)
     {
-        utils::log_trace("Key '{}' created on backend '{}'.", name, backend->name());
-        BackendNameSetter::set(*key, backend->name(), std::move(recorded_name));
+        return nullptr;
     }
 
-    return key;
-}
+    const KeyInfo info = key->key_info();
+    if (!meets_minimum_isolation(info.storage_tier, minimum))
+    {
+        // Creation refuses a name that is taken, so clearing the name removes only this key. Deleting
+        // through the handle would take the name's lock, which KeyPair::Create already holds, so the
+        // handle is released and the name cleared instead.
+        key.reset();
+        if (!backend->delete_key(location))
+        {
+            utils::log_and_set_error("Created key '{}' is stored in {}, which does not meet the requested minimum "
+                                     "isolation, and could not be deleted. It remains stored under the name until it "
+                                     "is deleted.",
+                                     name, info.storage_description);
+            return nullptr;
+        }
+        utils::log_and_set_error("Created key '{}' is stored in {}, which does not meet the requested minimum "
+                                 "isolation, and was deleted.",
+                                 name, info.storage_description);
+        return nullptr;
+    }
 
-std::unique_ptr<KeyPair> open_key(const KeyLocation &location, std::span<const std::byte> expected_public_key)
-{
-    return open_key(location, expected_public_key, MinimumIsolation::software);
+    utils::log_trace("Key '{}' created on backend '{}'.", name, backend->name());
+    BackendNameSetter::set(*key, backend->name(), std::move(recorded_name));
+    return key;
 }
 
 std::unique_ptr<KeyPair> open_key(const KeyLocation &location, std::span<const std::byte> expected_public_key,
@@ -404,13 +394,22 @@ std::unique_ptr<KeyPair> open_key(const KeyLocation &location, std::span<const s
     utils::log_trace("Opening key '{}' using backend '{}'.", name, backend->name());
 
     std::string recorded_name = name;
-    auto key = backend->open_key(location, expected_public_key, minimum);
-    if (nullptr != key)
+    auto key = backend->open_key(location, expected_public_key);
+    if (nullptr == key)
     {
-        utils::log_trace("Key '{}' opened on backend '{}'.", name, backend->name());
-        BackendNameSetter::set(*key, backend->name(), std::move(recorded_name));
+        return nullptr;
     }
 
+    const KeyInfo info = key->key_info();
+    if (!meets_minimum_isolation(info.storage_tier, minimum))
+    {
+        utils::log_and_set_error("Key '{}' is stored in {}, which does not meet the requested minimum isolation.", name,
+                                 info.storage_description);
+        return nullptr;
+    }
+
+    utils::log_trace("Key '{}' opened on backend '{}'.", name, backend->name());
+    BackendNameSetter::set(*key, backend->name(), std::move(recorded_name));
     return key;
 }
 
@@ -507,7 +506,7 @@ const char *get_default_backend_name()
     return "";
 }
 
-bool Backend::is_algorithm_available(Algorithm algorithm) const
+bool Backend::is_algorithm_available(Algorithm algorithm, MinimumIsolation minimum) const
 {
     const AlgorithmInfo info = get_algorithm_info(algorithm);
     if (0 == info.key_bits)
@@ -526,8 +525,9 @@ bool Backend::is_algorithm_available(Algorithm algorithm) const
 
     // Goes through the public entry point so that the probe holds the same lifecycle lock as any
     // other creation, which is what the backends assume.
-    std::unique_ptr<KeyPair> key = KeyPair::Create(
-        KeyLocation{.backend_name = name(), .name = random_key, .device_id = std::nullopt}, algorithm, KeyPolicy::none);
+    std::unique_ptr<KeyPair> key =
+        KeyPair::Create(KeyLocation{.backend_name = name(), .name = random_key, .device_id = std::nullopt}, algorithm,
+                        KeyPolicy::none, minimum);
 
     if (nullptr == key)
     {
@@ -551,33 +551,6 @@ bool Backend::is_algorithm_available(Algorithm algorithm) const
     std::vector<std::byte> sig(sig_size);
     const std::size_t written = key->sign_hash(hash, sig);
     return 0 != written;
-}
-
-std::unique_ptr<KeyPair> Backend::create_key(const KeyLocation &location, Algorithm algorithm, KeyPolicy policy,
-                                             MinimumIsolation minimum) const
-{
-    if (minimum == MinimumIsolation::software)
-    {
-        return create_key(location, algorithm, policy);
-    }
-    utils::log_and_set_error("Backend '{}' cannot enforce the requested minimum isolation.", name());
-    return nullptr;
-}
-
-std::unique_ptr<KeyPair> Backend::open_key(const KeyLocation &location, std::span<const std::byte> expected_public_key,
-                                           MinimumIsolation minimum) const
-{
-    if (minimum == MinimumIsolation::software)
-    {
-        return open_key(location, expected_public_key);
-    }
-    utils::log_and_set_error("Backend '{}' cannot enforce the requested minimum isolation.", name());
-    return nullptr;
-}
-
-bool Backend::is_algorithm_available(Algorithm algorithm, MinimumIsolation minimum) const
-{
-    return minimum == MinimumIsolation::software && is_algorithm_available(algorithm);
 }
 
 } // namespace mpss::impl

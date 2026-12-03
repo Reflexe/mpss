@@ -32,11 +32,14 @@ class Backend
      * @param[in] location The explicit backend, name and optional device identifier.
      * @param[in] algorithm The signature algorithm to use.
      * @param[in] policy Backend-specific key policy.
+     * @param[in] minimum The least protection the key must get. A backend creates the key only in
+     * storage that meets it, and refuses a minimum it cannot select storage for without creating a
+     * key. The registry also refuses a returned key that does not meet it.
      * @return Key pair if successful, nullptr otherwise.
      */
     [[nodiscard]]
-    virtual std::unique_ptr<KeyPair> create_key(const KeyLocation &location, Algorithm algorithm,
-                                                KeyPolicy policy) const = 0;
+    virtual std::unique_ptr<KeyPair> create_key(const KeyLocation &location, Algorithm algorithm, KeyPolicy policy,
+                                                MinimumIsolation minimum) const = 0;
 
     /**
      * @brief Open an existing key pair.
@@ -100,36 +103,23 @@ class Backend
      * @brief Check if the given algorithm is supported by this backend.
      *
      * The default implementation probes support by creating, signing with,
-     * and deleting a temporary key. Backends may override this with a
-     * cheaper check (e.g., a static lookup table).
+     * and deleting a temporary key that meets the minimum. Backends may
+     * override this with a cheaper check (e.g., a static lookup table).
      *
      * @param algorithm The algorithm to check.
+     * @param minimum The least protection the key must get.
      * @return true if the algorithm is supported, false otherwise.
      */
-    [[nodiscard]]
-    virtual bool is_algorithm_available(Algorithm algorithm) const;
-
-    // New entry points leave the existing virtual interface intact for callers compiled against it.
-    // Backends that have not implemented minimum-aware selection refuse stricter requests.
-    [[nodiscard]]
-    virtual std::unique_ptr<KeyPair> create_key(const KeyLocation &location, Algorithm algorithm, KeyPolicy policy,
-                                                MinimumIsolation minimum) const;
-    [[nodiscard]]
-    virtual std::unique_ptr<KeyPair> open_key(const KeyLocation &location,
-                                              std::span<const std::byte> expected_public_key,
-                                              MinimumIsolation minimum) const;
     [[nodiscard]]
     virtual bool is_algorithm_available(Algorithm algorithm, MinimumIsolation minimum) const;
 };
 
-[[nodiscard]]
-std::unique_ptr<KeyPair> create_key(const KeyLocation &location, Algorithm algorithm, KeyPolicy policy);
+// Refuses, and deletes, a created key whose storage tier does not meet the minimum.
 [[nodiscard]]
 std::unique_ptr<KeyPair> create_key(const KeyLocation &location, Algorithm algorithm, KeyPolicy policy,
                                     MinimumIsolation minimum);
 
-[[nodiscard]]
-std::unique_ptr<KeyPair> open_key(const KeyLocation &location, std::span<const std::byte> expected_public_key = {});
+// Refuses, and releases, an opened key whose storage tier does not meet the minimum.
 [[nodiscard]]
 std::unique_ptr<KeyPair> open_key(const KeyLocation &location, std::span<const std::byte> expected_public_key,
                                   MinimumIsolation minimum);
@@ -150,13 +140,9 @@ bool verify(std::string_view backend_name, std::span<const std::byte> hash, std:
             Algorithm algorithm, std::span<const std::byte> sig);
 
 [[nodiscard]]
-bool is_algorithm_available(std::string_view backend_name, Algorithm algorithm);
-[[nodiscard]]
 bool is_algorithm_available(std::string_view backend_name, Algorithm algorithm, MinimumIsolation minimum);
 
-// Default-backend overloads that resolve the default backend and delegate to the above.
-[[nodiscard]]
-bool is_algorithm_available(Algorithm algorithm);
+// Resolves the default backend and delegates to the above.
 [[nodiscard]]
 bool is_algorithm_available(Algorithm algorithm, MinimumIsolation minimum);
 

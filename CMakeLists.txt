@@ -141,7 +141,7 @@ if(mpss_ANDROID AND mpss_BUILDS_SHARED_LIBRARY)
     endif()
 endif()
 
-project(mpss VERSION 2.1.1 LANGUAGES C CXX)
+project(mpss VERSION 3.0.0 LANGUAGES C CXX)
 
 if(MPSS_BACKEND_YUBIKEY)
     # The vcpkg port is named "yubico-piv-tool" but exports the CMake config

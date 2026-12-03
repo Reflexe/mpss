@@ -100,51 +100,45 @@ MPSS_DECOR void clear_error() noexcept;
  * does not become permanent.
  *
  * @param algorithm The signature algorithm to check.
+ * @param minimum The least protection a key must get; see @ref MinimumIsolation. A backend that
+ * cannot select storage by protection is available only at MinimumIsolation::software.
  * @return true if the algorithm is available, false otherwise. @ref has_error is set only when the
- * query could not be dispatched at all, that is, when the algorithm is unknown or no backend could be
- * selected. Once a backend answers, the answer is reported without an error, so a probe that failed
- * because the device was locked or busy is indistinguishable from a genuine negative. That is why a
- * false result is never cached.
+ * query could not be dispatched at all, that is, when the algorithm or minimum is invalid or no
+ * backend could be selected. Once a backend answers, the answer is reported without an error, so a
+ * probe that failed because the device was locked or busy is indistinguishable from a genuine
+ * negative. That is why a false result is never cached.
  */
 [[nodiscard]]
-MPSS_DECOR bool is_algorithm_available(Algorithm algorithm);
-
-/** @brief Checks default-backend availability with a requested minimum protection level. */
-[[nodiscard]]
-MPSS_DECOR bool is_algorithm_available(Algorithm algorithm, MinimumIsolation minimum);
+MPSS_DECOR bool is_algorithm_available(Algorithm algorithm, MinimumIsolation minimum = MinimumIsolation::software);
 
 /**
  * @brief Determines whether the given signature algorithm is available in a specific backend.
  *
- * The meaning of "available" is the named backend's; see @ref is_algorithm_available(Algorithm).
+ * The meaning of "available" is the named backend's; see @ref is_algorithm_available(Algorithm, MinimumIsolation).
  *
  * @param algorithm The signature algorithm to check.
  * @param backend_name The backend to check (e.g., "os", "yubikey").
+ * @param minimum The least protection a key must get; see @ref MinimumIsolation.
  * @return true if the algorithm is available, false otherwise. @ref has_error is set only when the
- * query could not be dispatched at all, that is, when the algorithm is unknown or the named backend
- * does not exist. Once the backend answers, the answer is reported without an error.
+ * query could not be dispatched at all, that is, when the algorithm or minimum is invalid or the
+ * named backend does not exist. Once the backend answers, the answer is reported without an error.
  */
 [[nodiscard]]
-MPSS_DECOR bool is_algorithm_available(Algorithm algorithm, std::string_view backend_name);
-
-/** @brief Checks named-backend availability with a requested minimum protection level. */
-[[nodiscard]]
-MPSS_DECOR bool is_algorithm_available(Algorithm algorithm, std::string_view backend_name, MinimumIsolation minimum);
+MPSS_DECOR bool is_algorithm_available(Algorithm algorithm, std::string_view backend_name,
+                                       MinimumIsolation minimum = MinimumIsolation::software);
 
 /**
  * @brief Returns all signature algorithms available in the default backend.
  *
- * Each algorithm is decided by @ref is_algorithm_available(Algorithm) and inherits its meaning of
- * "available".
+ * Each algorithm is decided by @ref is_algorithm_available(Algorithm, MinimumIsolation) and inherits
+ * its meaning of "available".
  *
- * @return A vector of available @ref Algorithm values.
+ * @param minimum The least protection a key must get; see @ref MinimumIsolation.
+ * @return A vector of the @ref Algorithm values for which the default backend can create a key that
+ * meets the minimum.
  */
 [[nodiscard]]
-MPSS_DECOR std::vector<Algorithm> get_available_algorithms();
-
-/** @brief Lists algorithms available with a requested minimum protection level. */
-[[nodiscard]]
-MPSS_DECOR std::vector<Algorithm> get_available_algorithms(MinimumIsolation minimum);
+MPSS_DECOR std::vector<Algorithm> get_available_algorithms(MinimumIsolation minimum = MinimumIsolation::software);
 
 /**
  * @brief Verifies the given signature against the given hash data and public key.
@@ -284,23 +278,26 @@ class MPSS_DECOR KeyPair
      * Leave the device ID unset for automatic selection, without using MPSS_YUBIKEY_SERIAL; a backend
      * with selectable devices then requires exactly one to be reachable. A supplied ID must be
      * nonempty and supported by the backend; another device is never substituted.
+     *
+     * @param minimum The least protection the key must get; see @ref MinimumIsolation. The backend
+     * creates the key only in storage that meets it. A key that does not meet it is deleted and not
+     * returned. A backend that cannot select storage by protection refuses any minimum above
+     * MinimumIsolation::software without creating a key.
      */
     [[nodiscard]]
     static std::unique_ptr<KeyPair> Create(const KeyLocation &location, Algorithm algorithm,
-                                           KeyPolicy policy = KeyPolicy::none);
+                                           KeyPolicy policy = KeyPolicy::none,
+                                           MinimumIsolation minimum = MinimumIsolation::software);
 
-    /** @brief Creates a key at a location only when the backend can enforce the requested minimum. */
+    /**
+     * @brief Opens a location using the same device-selection rules as @ref Create.
+     *
+     * @param minimum The least protection the key must have; see @ref MinimumIsolation. A key that
+     * does not meet it is not returned, and stays stored.
+     */
     [[nodiscard]]
-    static std::unique_ptr<KeyPair> Create(const KeyLocation &location, Algorithm algorithm, KeyPolicy policy,
-                                           MinimumIsolation minimum);
-
-    /** @brief Opens a location using the same device-selection rules as @ref Create. */
-    [[nodiscard]]
-    static std::unique_ptr<KeyPair> Open(const KeyLocation &location);
-
-    /** @brief Opens a key at a location only when the backend can enforce the requested minimum. */
-    [[nodiscard]]
-    static std::unique_ptr<KeyPair> Open(const KeyLocation &location, MinimumIsolation minimum);
+    static std::unique_ptr<KeyPair> Open(const KeyLocation &location,
+                                         MinimumIsolation minimum = MinimumIsolation::software);
 
     /**
      * @brief Opens only the referenced algorithm and public key, without signing or prompting.
@@ -309,13 +306,13 @@ class MPSS_DECOR KeyPair
      * expected key: @ref sign_hash verifies each signature against it on the host before returning
      * it, @ref verify checks against it rather than against whatever the backend holds, and
      * @ref extract_key and @ref reference report it or fail.
+     *
+     * @param minimum The least protection the key must have; see @ref MinimumIsolation. A key that
+     * does not meet it is not returned, and stays stored.
      */
     [[nodiscard]]
-    static std::unique_ptr<KeyPair> Open(const KeyReference &reference);
-
-    /** @brief Opens a referenced key with both its identity and requested minimum enforced. */
-    [[nodiscard]]
-    static std::unique_ptr<KeyPair> Open(const KeyReference &reference, MinimumIsolation minimum);
+    static std::unique_ptr<KeyPair> Open(const KeyReference &reference,
+                                         MinimumIsolation minimum = MinimumIsolation::software);
 
     /** @brief Clears every key under the name in the selected storage, without falling back. */
     [[nodiscard]]
@@ -327,18 +324,15 @@ class MPSS_DECOR KeyPair
      * control characters, embedded NUL, and non-ASCII bytes are rejected.
      * @param[in] algorithm The signature algorithm to use.
      * @param[in] policy Backend-specific key policy. Defaults to KeyPolicy::none (use env vars / backend defaults).
+     * @param[in] minimum The least protection the key must get, as for the overload taking a @ref KeyLocation.
      * @return Key pair if the key pair was created successfully, a null pointer otherwise.
      * @note The name must be unique. If a key pair with the same name already exists, the
      * function will return a null pointer.
      */
     [[nodiscard]]
     static std::unique_ptr<KeyPair> Create(std::string_view name, Algorithm algorithm,
-                                           KeyPolicy policy = KeyPolicy::none);
-
-    /** @brief Creates using the default backend only if it can enforce the requested minimum. */
-    [[nodiscard]]
-    static std::unique_ptr<KeyPair> Create(std::string_view name, Algorithm algorithm, KeyPolicy policy,
-                                           MinimumIsolation minimum);
+                                           KeyPolicy policy = KeyPolicy::none,
+                                           MinimumIsolation minimum = MinimumIsolation::software);
 
     /**
      * @brief Creates a new key pair using a specific backend.
@@ -347,45 +341,38 @@ class MPSS_DECOR KeyPair
      * @param[in] algorithm The signature algorithm to use.
      * @param[in] backend_name The backend to use (e.g., "os", "yubikey").
      * @param[in] policy Backend-specific key policy. Defaults to KeyPolicy::none (use env vars / backend defaults).
+     * @param[in] minimum The least protection the key must get, as for the overload taking a @ref KeyLocation.
      * @return Key pair if created successfully, nullptr otherwise.
      */
     [[nodiscard]]
     static std::unique_ptr<KeyPair> Create(std::string_view name, Algorithm algorithm, std::string_view backend_name,
-                                           KeyPolicy policy = KeyPolicy::none);
-
-    /** @brief Creates using the named backend only if it can enforce the requested minimum. */
-    [[nodiscard]]
-    static std::unique_ptr<KeyPair> Create(std::string_view name, Algorithm algorithm, std::string_view backend_name,
-                                           KeyPolicy policy, MinimumIsolation minimum);
+                                           KeyPolicy policy = KeyPolicy::none,
+                                           MinimumIsolation minimum = MinimumIsolation::software);
 
     /**
      * @brief Opens the key pair with the given name.
      * @param[in] name The name of the key pair to open. Must be 1-64 printable ASCII characters
      * (0x20-0x7E); control characters, embedded NUL, and non-ASCII bytes are rejected.
+     * @param[in] minimum The least protection the key must have. A key that does not meet it is not
+     * returned, and stays stored; see @ref MinimumIsolation.
      * @return Key pair instance if the key pair was opened successfully, a null pointer
      * otherwise.
      */
     [[nodiscard]]
-    static std::unique_ptr<KeyPair> Open(std::string_view name);
-
-    /** @brief Opens using the default backend only if it can enforce the requested minimum. */
-    [[nodiscard]]
-    static std::unique_ptr<KeyPair> Open(std::string_view name, MinimumIsolation minimum);
+    static std::unique_ptr<KeyPair> Open(std::string_view name, MinimumIsolation minimum = MinimumIsolation::software);
 
     /**
      * @brief Opens the key pair with the given name using a specific backend.
      * @param[in] name The name of the key pair to open. Must be 1-64 printable ASCII characters
      * (0x20-0x7E); control characters, embedded NUL, and non-ASCII bytes are rejected.
      * @param[in] backend_name The backend to use (e.g., "os", "yubikey").
+     * @param[in] minimum The least protection the key must have. A key that does not meet it is not
+     * returned, and stays stored; see @ref MinimumIsolation.
      * @return Key pair if opened successfully, nullptr otherwise.
      */
     [[nodiscard]]
-    static std::unique_ptr<KeyPair> Open(std::string_view name, std::string_view backend_name);
-
-    /** @brief Opens using the named backend only if it can enforce the requested minimum. */
-    [[nodiscard]]
     static std::unique_ptr<KeyPair> Open(std::string_view name, std::string_view backend_name,
-                                         MinimumIsolation minimum);
+                                         MinimumIsolation minimum = MinimumIsolation::software);
 
     /**
      * @brief Deletes every key stored under the given name.

@@ -172,16 +172,6 @@ std::unique_ptr<KeyPair> open_key(std::string_view name)
     return std::move(result.value);
 }
 
-std::unique_ptr<KeyPair> open_key(std::string_view name, MinimumIsolation minimum)
-{
-    if (minimum == MinimumIsolation::software)
-    {
-        return open_key(name);
-    }
-    mpss::utils::log_and_set_error("Apple backend cannot enforce the requested minimum isolation.");
-    return nullptr;
-}
-
 bool delete_key(std::string_view name)
 {
     mpss::utils::clear_error();
@@ -195,9 +185,16 @@ bool delete_key(std::string_view name)
     return utils::delete_key_from_all_tiers(key_name);
 }
 
-std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, KeyPolicy policy)
+std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, KeyPolicy policy,
+                                    MinimumIsolation minimum)
 {
     mpss::utils::clear_error();
+    if (MinimumIsolation::software != minimum)
+    {
+        mpss::utils::log_and_set_error("Apple backend cannot select storage for the requested minimum isolation.");
+        return nullptr;
+    }
+
     const std::string key_name{name};
     if (key_name.empty())
     {
@@ -267,17 +264,6 @@ std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, 
     }
 
     utils::report_keychain_error("create key");
-    return nullptr;
-}
-
-std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, KeyPolicy policy,
-                                    MinimumIsolation minimum)
-{
-    if (minimum == MinimumIsolation::software)
-    {
-        return create_key(name, algorithm, policy);
-    }
-    mpss::utils::log_and_set_error("Apple backend cannot enforce the requested minimum isolation.");
     return nullptr;
 }
 

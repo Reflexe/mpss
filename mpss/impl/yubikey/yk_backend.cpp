@@ -149,7 +149,8 @@ const char *YubiKeyBackend::name() const
     return "yubikey";
 }
 
-bool YubiKeyBackend::is_algorithm_available(Algorithm algorithm) const
+// Every key a YubiKey holds is on the device, which meets every minimum.
+bool YubiKeyBackend::is_algorithm_available(Algorithm algorithm, MinimumIsolation /*minimum*/) const
 {
     return 0 != utils::mpss_to_yk_algorithm(algorithm);
 }
@@ -189,8 +190,8 @@ bool YubiKeyBackend::default_device_id(std::optional<std::string> &device_id) co
     return true;
 }
 
-std::unique_ptr<KeyPair> YubiKeyBackend::create_key(const KeyLocation &location, Algorithm algorithm,
-                                                    KeyPolicy policy) const
+std::unique_ptr<KeyPair> YubiKeyBackend::create_key(const KeyLocation &location, Algorithm algorithm, KeyPolicy policy,
+                                                    MinimumIsolation /*minimum*/) const
 {
     const std::string_view name = location.name;
     const std::string key_name{name};

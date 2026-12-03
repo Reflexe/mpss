@@ -46,47 +46,28 @@ enum class StorageTier : std::uint8_t
     count /**< Not a tier. The number of them, so the table can be checked against this enum. */
 };
 
-/** @brief A requested protection floor. Software includes unknown tiers accepted by existing MPSS calls. */
+/**
+ * @brief The least protection a caller accepts for a key.
+ *
+ * The levels are ordered: a key that meets hardware also meets mixed and software, and a key that
+ * meets mixed also meets software. Which level a storage tier meets is given by
+ * @ref StorageTierInfo::isolation; test a key with @ref meets_minimum_isolation.
+ */
+// NOLINTNEXTLINE(readability-enum-initial-value) - count is left implicit so that it follows the last level.
 enum class MinimumIsolation : std::uint8_t
 {
-    software,
-    mixed,
-    hardware
+    software = 0, /**< Any key, including one whose storage could not be established. */
+    mixed = 1,    /**< Hardware-assisted isolation that shares the main processor with the operating system. */
+    hardware = 2, /**< Security hardware that a compromised operating system cannot read the key from. */
+
+    count /**< Not a level. The number of them. */
 };
 
+/** @brief Whether a value names one of the levels. */
 [[nodiscard]]
 constexpr bool is_valid_minimum_isolation(MinimumIsolation minimum) noexcept
 {
-    return minimum == MinimumIsolation::software || minimum == MinimumIsolation::mixed ||
-           minimum == MinimumIsolation::hardware;
-}
-
-/** @brief Whether a measured storage tier meets a requested minimum; unknown counts only as software. */
-[[nodiscard]]
-constexpr bool meets_minimum_isolation(StorageTier tier, MinimumIsolation minimum) noexcept
-{
-    if (!is_valid_minimum_isolation(minimum))
-    {
-        return false;
-    }
-    if (minimum == MinimumIsolation::software)
-    {
-        return tier < StorageTier::count;
-    }
-    switch (tier)
-    {
-    case StorageTier::windows_tpm:
-    case StorageTier::apple_secure_enclave:
-    case StorageTier::android_strongbox:
-    case StorageTier::yubikey_piv:
-        return true;
-    case StorageTier::windows_vbs:
-    case StorageTier::android_unknown_secure:
-    case StorageTier::android_trusted_environment:
-        return minimum == MinimumIsolation::mixed;
-    default:
-        return false;
-    }
+    return MinimumIsolation::count > minimum;
 }
 
 /**
@@ -96,6 +77,7 @@ struct StorageTierInfo
 {
     StorageTier tier;
     bool is_hardware_backed;
+    MinimumIsolation isolation;
     const char *description;
 };
 
@@ -108,29 +90,62 @@ struct StorageTierInfo
  * key at rest depends on Secure Boot and on a TPM being present, neither of which MPSS can
  * establish. A tier is described even when it is not hardware backing, so a caller can tell the
  * false answers apart.
+ *
+ * `isolation` is the strongest @ref MinimumIsolation the tier meets, and is stricter than
+ * `is_hardware_backed`. An Android Trusted Environment is hardware backed but only mixed, because
+ * it runs on the main processor. Android before API level 31 cannot tell StrongBox from the Trusted
+ * Environment and reports both as Unknown Secure, so it is mixed as well. A firmware TPM cannot be
+ * told apart from a discrete one, and both are hardware.
  */
 inline constexpr std::array<StorageTierInfo, 11> storage_tiers = {
-    StorageTierInfo{.tier = StorageTier::unknown, .is_hardware_backed = false, .description = "Unknown"},
+    StorageTierInfo{.tier = StorageTier::unknown,
+                    .is_hardware_backed = false,
+                    .isolation = MinimumIsolation::software,
+                    .description = "Unknown"},
 
-    StorageTierInfo{
-        .tier = StorageTier::windows_software, .is_hardware_backed = false, .description = "Software Protection"},
-    StorageTierInfo{
-        .tier = StorageTier::windows_vbs, .is_hardware_backed = false, .description = "Virtualization Based Security"},
-    StorageTierInfo{.tier = StorageTier::windows_tpm, .is_hardware_backed = true, .description = "TPM Protection"},
+    StorageTierInfo{.tier = StorageTier::windows_software,
+                    .is_hardware_backed = false,
+                    .isolation = MinimumIsolation::software,
+                    .description = "Software Protection"},
+    StorageTierInfo{.tier = StorageTier::windows_vbs,
+                    .is_hardware_backed = false,
+                    .isolation = MinimumIsolation::mixed,
+                    .description = "Virtualization Based Security"},
+    StorageTierInfo{.tier = StorageTier::windows_tpm,
+                    .is_hardware_backed = true,
+                    .isolation = MinimumIsolation::hardware,
+                    .description = "TPM Protection"},
 
-    StorageTierInfo{.tier = StorageTier::apple_keychain, .is_hardware_backed = false, .description = "Keychain"},
-    StorageTierInfo{
-        .tier = StorageTier::apple_secure_enclave, .is_hardware_backed = true, .description = "Secure Enclave"},
+    StorageTierInfo{.tier = StorageTier::apple_keychain,
+                    .is_hardware_backed = false,
+                    .isolation = MinimumIsolation::software,
+                    .description = "Keychain"},
+    StorageTierInfo{.tier = StorageTier::apple_secure_enclave,
+                    .is_hardware_backed = true,
+                    .isolation = MinimumIsolation::hardware,
+                    .description = "Secure Enclave"},
 
-    StorageTierInfo{.tier = StorageTier::android_software, .is_hardware_backed = false, .description = "Software"},
-    StorageTierInfo{
-        .tier = StorageTier::android_unknown_secure, .is_hardware_backed = true, .description = "Unknown Secure"},
+    StorageTierInfo{.tier = StorageTier::android_software,
+                    .is_hardware_backed = false,
+                    .isolation = MinimumIsolation::software,
+                    .description = "Software"},
+    StorageTierInfo{.tier = StorageTier::android_unknown_secure,
+                    .is_hardware_backed = true,
+                    .isolation = MinimumIsolation::mixed,
+                    .description = "Unknown Secure"},
     StorageTierInfo{.tier = StorageTier::android_trusted_environment,
                     .is_hardware_backed = true,
+                    .isolation = MinimumIsolation::mixed,
                     .description = "Trusted Environment"},
-    StorageTierInfo{.tier = StorageTier::android_strongbox, .is_hardware_backed = true, .description = "StrongBox"},
+    StorageTierInfo{.tier = StorageTier::android_strongbox,
+                    .is_hardware_backed = true,
+                    .isolation = MinimumIsolation::hardware,
+                    .description = "StrongBox"},
 
-    StorageTierInfo{.tier = StorageTier::yubikey_piv, .is_hardware_backed = true, .description = "YubiKey PIV"},
+    StorageTierInfo{.tier = StorageTier::yubikey_piv,
+                    .is_hardware_backed = true,
+                    .isolation = MinimumIsolation::hardware,
+                    .description = "YubiKey PIV"},
 };
 
 /**
@@ -152,7 +167,22 @@ constexpr StorageTierInfo get_storage_tier_info(StorageTier tier) noexcept
     // A tier with no row is a tier this build does not know, which is not something to report as
     // protection. Spelled out rather than taken from the table, so that reordering the rows cannot
     // turn the answer for an unknown tier into hardware backing.
-    return StorageTierInfo{.tier = StorageTier::unknown, .is_hardware_backed = false, .description = "Unknown"};
+    return StorageTierInfo{.tier = StorageTier::unknown,
+                           .is_hardware_backed = false,
+                           .isolation = MinimumIsolation::software,
+                           .description = "Unknown"};
+}
+
+/**
+ * @brief Whether a key's storage tier meets a requested minimum.
+ * @param tier The tier a key obtained. A tier this build does not know counts as unknown.
+ * @param minimum The least protection accepted.
+ * @return true if the tier meets the minimum; false if it does not or the minimum is not a level.
+ */
+[[nodiscard]]
+constexpr bool meets_minimum_isolation(StorageTier tier, MinimumIsolation minimum) noexcept
+{
+    return is_valid_minimum_isolation(minimum) && get_storage_tier_info(tier).isolation >= minimum;
 }
 
 // Every tier has a row, and every row answers for the tier it names. A tier added to the enum

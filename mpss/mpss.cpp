@@ -64,6 +64,17 @@ std::optional<KeyLocation> location_with_defaults(std::string_view name,
 
     return location;
 }
+
+[[nodiscard]]
+bool is_valid_minimum(MinimumIsolation minimum)
+{
+    if (is_valid_minimum_isolation(minimum))
+    {
+        return true;
+    }
+    utils::log_and_set_error("Invalid minimum isolation level.");
+    return false;
+}
 } // namespace
 
 KeyLocation KeyPair::location() const
@@ -89,18 +100,12 @@ std::optional<KeyReference> KeyPair::reference() const
     return result;
 }
 
-std::unique_ptr<KeyPair> KeyPair::Create(const KeyLocation &location, Algorithm algorithm, KeyPolicy policy)
-{
-    return Create(location, algorithm, policy, MinimumIsolation::software);
-}
-
 std::unique_ptr<KeyPair> KeyPair::Create(const KeyLocation &location, Algorithm algorithm, KeyPolicy policy,
                                          MinimumIsolation minimum)
 {
     clear_error();
-    if (!is_valid_minimum_isolation(minimum))
+    if (!is_valid_minimum(minimum))
     {
-        utils::log_and_set_error("Invalid minimum isolation level.");
         return nullptr;
     }
     if (utils::in_interaction_handler())
@@ -114,17 +119,11 @@ std::unique_ptr<KeyPair> KeyPair::Create(const KeyLocation &location, Algorithm 
     return clear_error_on_success(impl::create_key(location, algorithm, policy, minimum));
 }
 
-std::unique_ptr<KeyPair> KeyPair::Open(const KeyLocation &location)
-{
-    return Open(location, MinimumIsolation::software);
-}
-
 std::unique_ptr<KeyPair> KeyPair::Open(const KeyLocation &location, MinimumIsolation minimum)
 {
     clear_error();
-    if (!is_valid_minimum_isolation(minimum))
+    if (!is_valid_minimum(minimum))
     {
-        utils::log_and_set_error("Invalid minimum isolation level.");
         return nullptr;
     }
     if (utils::in_interaction_handler())
@@ -137,17 +136,11 @@ std::unique_ptr<KeyPair> KeyPair::Open(const KeyLocation &location, MinimumIsola
     return clear_error_on_success(impl::open_key(location, {}, minimum));
 }
 
-std::unique_ptr<KeyPair> KeyPair::Open(const KeyReference &reference)
-{
-    return Open(reference, MinimumIsolation::software);
-}
-
 std::unique_ptr<KeyPair> KeyPair::Open(const KeyReference &reference, MinimumIsolation minimum)
 {
     clear_error();
-    if (!is_valid_minimum_isolation(minimum))
+    if (!is_valid_minimum(minimum))
     {
-        utils::log_and_set_error("Invalid minimum isolation level.");
         return nullptr;
     }
     if (utils::in_interaction_handler())
@@ -216,53 +209,44 @@ bool KeyPair::Delete(const KeyLocation &location)
     return clear_error_on_success(impl::delete_key(location));
 }
 
-std::unique_ptr<KeyPair> KeyPair::Create(std::string_view name, Algorithm algorithm, KeyPolicy policy)
-{
-    const std::optional<KeyLocation> location = location_with_defaults(name);
-    return location ? Create(*location, algorithm, policy) : nullptr;
-}
-
 std::unique_ptr<KeyPair> KeyPair::Create(std::string_view name, Algorithm algorithm, KeyPolicy policy,
                                          MinimumIsolation minimum)
 {
+    if (!is_valid_minimum(minimum))
+    {
+        return nullptr;
+    }
     const std::optional<KeyLocation> location = location_with_defaults(name);
     return location ? Create(*location, algorithm, policy, minimum) : nullptr;
-}
-
-std::unique_ptr<KeyPair> KeyPair::Create(std::string_view name, Algorithm algorithm, std::string_view backend_name,
-                                         KeyPolicy policy)
-{
-    const std::optional<KeyLocation> location = location_with_defaults(name, backend_name);
-    return location ? Create(*location, algorithm, policy) : nullptr;
 }
 
 std::unique_ptr<KeyPair> KeyPair::Create(std::string_view name, Algorithm algorithm, std::string_view backend_name,
                                          KeyPolicy policy, MinimumIsolation minimum)
 {
+    if (!is_valid_minimum(minimum))
+    {
+        return nullptr;
+    }
     const std::optional<KeyLocation> location = location_with_defaults(name, backend_name);
     return location ? Create(*location, algorithm, policy, minimum) : nullptr;
 }
 
-std::unique_ptr<KeyPair> KeyPair::Open(std::string_view name)
-{
-    const std::optional<KeyLocation> location = location_with_defaults(name);
-    return location ? Open(*location) : nullptr;
-}
-
 std::unique_ptr<KeyPair> KeyPair::Open(std::string_view name, MinimumIsolation minimum)
 {
+    if (!is_valid_minimum(minimum))
+    {
+        return nullptr;
+    }
     const std::optional<KeyLocation> location = location_with_defaults(name);
     return location ? Open(*location, minimum) : nullptr;
 }
 
-std::unique_ptr<KeyPair> KeyPair::Open(std::string_view name, std::string_view backend_name)
-{
-    const std::optional<KeyLocation> location = location_with_defaults(name, backend_name);
-    return location ? Open(*location) : nullptr;
-}
-
 std::unique_ptr<KeyPair> KeyPair::Open(std::string_view name, std::string_view backend_name, MinimumIsolation minimum)
 {
+    if (!is_valid_minimum(minimum))
+    {
+        return nullptr;
+    }
     const std::optional<KeyLocation> location = location_with_defaults(name, backend_name);
     return location ? Open(*location, minimum) : nullptr;
 }
@@ -279,17 +263,11 @@ bool KeyPair::Delete(std::string_view name, std::string_view backend_name)
     return location && Delete(*location);
 }
 
-bool is_algorithm_available(Algorithm algorithm)
-{
-    return is_algorithm_available(algorithm, MinimumIsolation::software);
-}
-
 bool is_algorithm_available(Algorithm algorithm, MinimumIsolation minimum)
 {
     clear_error();
-    if (!is_valid_minimum_isolation(minimum))
+    if (!is_valid_minimum(minimum))
     {
-        utils::log_and_set_error("Invalid minimum isolation level.");
         return false;
     }
     const AlgorithmInfo info = get_algorithm_info(algorithm);
@@ -301,7 +279,8 @@ bool is_algorithm_available(Algorithm algorithm, MinimumIsolation minimum)
 
     // Cache results per algorithm and requested minimum to avoid repeated expensive probes.
     static std::mutex cache_mutex;
-    static std::array<std::array<bool, 3>, algorithm_info.size()> cache{};
+    static std::array<std::array<bool, static_cast<std::size_t>(MinimumIsolation::count)>, algorithm_info.size()>
+        cache{};
 
     const int idx = static_cast<int>(algorithm);
     const auto minimum_idx = static_cast<std::size_t>(minimum);
@@ -332,17 +311,11 @@ bool is_algorithm_available(Algorithm algorithm, MinimumIsolation minimum)
     return available;
 }
 
-bool is_algorithm_available(Algorithm algorithm, std::string_view backend_name)
-{
-    return is_algorithm_available(algorithm, backend_name, MinimumIsolation::software);
-}
-
 bool is_algorithm_available(Algorithm algorithm, std::string_view backend_name, MinimumIsolation minimum)
 {
     clear_error();
-    if (!is_valid_minimum_isolation(minimum))
+    if (!is_valid_minimum(minimum))
     {
-        utils::log_and_set_error("Invalid minimum isolation level.");
         return false;
     }
     const AlgorithmInfo info = get_algorithm_info(algorithm);
@@ -355,17 +328,11 @@ bool is_algorithm_available(Algorithm algorithm, std::string_view backend_name, 
     return impl::is_algorithm_available(backend_name, algorithm, minimum);
 }
 
-std::vector<Algorithm> get_available_algorithms()
-{
-    return get_available_algorithms(MinimumIsolation::software);
-}
-
 std::vector<Algorithm> get_available_algorithms(MinimumIsolation minimum)
 {
     clear_error();
-    if (!is_valid_minimum_isolation(minimum))
+    if (!is_valid_minimum(minimum))
     {
-        utils::log_and_set_error("Invalid minimum isolation level.");
         return {};
     }
     std::vector<Algorithm> result;

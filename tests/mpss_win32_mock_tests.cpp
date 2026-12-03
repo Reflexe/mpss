@@ -11,7 +11,6 @@
 
 #ifdef _WIN32
 
-#include "mpss/impl/os_backend.h"
 #include "mpss/impl/windows/win_utils.h"
 #include "mpss/key_info.h"
 #include "mpss/key_policy.h"
@@ -252,19 +251,21 @@ class WindowsKeyCreation : public ::testing::Test
     };
 
     // Answers the property queries a reopen makes: algorithm, named group, VBS isolation and export
-    // policy. The export policy defaults to what a key MPSS created reports, which is that export is
-    // prohibited, and the algorithm defaults to one this backend can classify. Tests that need a key
-    // put there by other software override the algorithm, and a key created through the generic
+    // policy, and the platform provider's implementation type. The export policy defaults to what a
+    // key MPSS created reports, which is that export is prohibited, the algorithm defaults to one this
+    // backend can classify, and the platform provider reports that it is hardware. Tests that need a
+    // key put there by other software override the algorithm, and a key created through the generic
     // ECDSA identifier also supplies a named group.
     static void AnswerKeyProperties(Isolation isolation, SECURITY_STATUS export_status = ERROR_SUCCESS,
                                     DWORD export_policy = 0, std::wstring algorithm_name = NCRYPT_ECDSA_P256_ALGORITHM,
-                                    std::wstring group_name = {})
+                                    std::wstring group_name = {}, DWORD impl_type = NCRYPT_IMPL_HARDWARE_FLAG)
     {
         EXPECT_MODULE_FUNC_CALL(NCryptGetProperty, _, _, _, _, _, _)
             .Times(AnyNumber())
             .WillRepeatedly([isolation, export_status, export_policy, algorithm_name = std::move(algorithm_name),
-                             group_name = std::move(group_name)](NCRYPT_HANDLE, LPCWSTR property, PBYTE out, DWORD size,
-                                                                 DWORD *written, DWORD) -> SECURITY_STATUS {
+                             group_name = std::move(group_name),
+                             impl_type](NCRYPT_HANDLE, LPCWSTR property, PBYTE out, DWORD size, DWORD *written,
+                                        DWORD) -> SECURITY_STATUS {
                 if (nullptr == property || nullptr == written)
                 {
                     return status_failure;
@@ -331,6 +332,17 @@ class WindowsKeyCreation : public ::testing::Test
                         return status_failure;
                     }
                     *reinterpret_cast<DWORD *>(out) = export_policy;
+                    *written = sizeof(DWORD);
+                    return ERROR_SUCCESS;
+                }
+
+                if (0 == wcscmp(property, NCRYPT_IMPL_TYPE_PROPERTY))
+                {
+                    if (nullptr == out || sizeof(DWORD) > size)
+                    {
+                        return status_failure;
+                    }
+                    *reinterpret_cast<DWORD *>(out) = impl_type;
                     *written = sizeof(DWORD);
                     return ERROR_SUCCESS;
                 }
@@ -439,7 +451,7 @@ TEST_F(WindowsKeyReference, InvalidBackendSignatureIsNotReturnedToTheCaller)
     ExportPublicKey(public_key);
     const mpss::KeyReference reference{
         {"os", "mock_bound_key", std::nullopt}, mpss::Algorithm::ecdsa_secp256r1_sha256, public_key};
-    auto key = mpss::KeyPair::Open(reference, mpss::MinimumIsolation::software);
+    auto key = mpss::KeyPair::Open(reference);
     ASSERT_NE(nullptr, key);
 
     // Resolve DLL exports directly so real calls cannot re-enter the patched import table.
@@ -574,10 +586,8 @@ TEST_F(WindowsKeyCreation, MixedMinimumUsesVbsWithoutHardwareBacking)
 {
     FailTpmProvider();
 
-    const mpss::KeyLocation location{.backend_name = "os", .name = "mock_win32_key", .device_id = std::nullopt};
-    mpss::impl::OSBackend backend;
-    auto key = backend.create_key(location, mpss::Algorithm::ecdsa_secp256r1_sha256, mpss::KeyPolicy::none,
-                                  mpss::MinimumIsolation::mixed);
+    auto key = mpss::KeyPair::Create("mock_win32_key", mpss::Algorithm::ecdsa_secp256r1_sha256, "os",
+                                     mpss::KeyPolicy::none, mpss::MinimumIsolation::mixed);
 
     ASSERT_NE(nullptr, key);
     EXPECT_EQ(mpss::StorageTier::windows_vbs, key->key_info().storage_tier);
@@ -591,10 +601,8 @@ TEST_F(WindowsKeyCreation, HardwareMinimumDoesNotCreateInSoftwareKsp)
     FailTpmProvider();
     EXPECT_MODULE_FUNC_CALL(NCryptCreatePersistedKey, _, _, _, _, _, _).Times(0);
 
-    const mpss::KeyLocation location{.backend_name = "os", .name = "mock_win32_key", .device_id = std::nullopt};
-    mpss::impl::OSBackend backend;
-    EXPECT_EQ(nullptr, backend.create_key(location, mpss::Algorithm::ecdsa_secp256r1_sha256, mpss::KeyPolicy::none,
-                                          mpss::MinimumIsolation::hardware));
+    EXPECT_EQ(nullptr, mpss::KeyPair::Create("mock_win32_key", mpss::Algorithm::ecdsa_secp256r1_sha256, "os",
+                                             mpss::KeyPolicy::none, mpss::MinimumIsolation::hardware));
     EXPECT_TRUE(mpss::has_error());
 }
 
@@ -612,10 +620,8 @@ TEST_F(WindowsKeyCreation, MixedMinimumDoesNotFallBackToSoftware)
             return status_failure;
         });
 
-    const mpss::KeyLocation location{.backend_name = "os", .name = "mock_win32_key", .device_id = std::nullopt};
-    mpss::impl::OSBackend backend;
-    EXPECT_EQ(nullptr, backend.create_key(location, mpss::Algorithm::ecdsa_secp256r1_sha256, mpss::KeyPolicy::none,
-                                          mpss::MinimumIsolation::mixed));
+    EXPECT_EQ(nullptr, mpss::KeyPair::Create("mock_win32_key", mpss::Algorithm::ecdsa_secp256r1_sha256, "os",
+                                             mpss::KeyPolicy::none, mpss::MinimumIsolation::mixed));
     EXPECT_FALSE(software_attempted);
 }
 
@@ -642,7 +648,8 @@ TEST_F(WindowsKeyCreation, MeasuredVbsDowngradeDeletesNewKey)
 }
 
 // Scenario: deletion of a downgraded VBS candidate fails.
-// Expected behavior: no key is returned, cleanup failure is reported, and the name's generation is unchanged.
+// Expected behavior: no key is returned, the error says the key remains stored, and the name's
+// generation is unchanged.
 TEST_F(WindowsKeyCreation, FailedDowngradeCleanupDoesNotInvalidateGeneration)
 {
     FailTpmProvider();
@@ -660,7 +667,7 @@ TEST_F(WindowsKeyCreation, FailedDowngradeCleanupDoesNotInvalidateGeneration)
                                              mpss::MinimumIsolation::mixed));
     EXPECT_TRUE(released);
     EXPECT_EQ(before, mpss::impl::os::utils::current_key_generation("mock_win32_key"));
-    EXPECT_THAT(mpss::get_error(), HasSubstr("Cleanup failed"));
+    EXPECT_THAT(mpss::get_error(), HasSubstr("remains stored under the name"));
 }
 
 // Scenario: the software KSP holds a software key below the requested mixed minimum.
@@ -677,39 +684,51 @@ TEST_F(WindowsKeyCreation, MinimumOpenReleasesUnderqualifiedHandleWithoutDeletio
             return ERROR_SUCCESS;
         });
 
-    const mpss::KeyLocation location{.backend_name = "os", .name = "mock_win32_key", .device_id = std::nullopt};
-    mpss::impl::OSBackend backend;
-    EXPECT_EQ(nullptr, backend.open_key(location, {}, mpss::MinimumIsolation::mixed));
+    EXPECT_EQ(nullptr, mpss::KeyPair::Open("mock_win32_key", "os", mpss::MinimumIsolation::mixed));
     EXPECT_TRUE(released);
     EXPECT_THAT(mpss::get_error(), HasSubstr("does not meet"));
-    auto key = backend.open_key(location, {}, mpss::MinimumIsolation::software);
+    auto key = mpss::KeyPair::Open("mock_win32_key", "os");
     ASSERT_NE(nullptr, key);
     EXPECT_EQ(mpss::StorageTier::windows_software, key->key_info().storage_tier);
 }
 
 // Scenario: a VBS key satisfies mixed but not hardware, while a TPM key satisfies hardware.
-// Expected behavior: direct Windows backend opens classify and enforce each actual tier.
+// Expected behavior: opens classify and enforce each actual tier.
 TEST_F(WindowsKeyCreation, MinimumOpenDistinguishesVbsFromTpm)
 {
-    const mpss::KeyLocation location{.backend_name = "os", .name = "mock_win32_key", .device_id = std::nullopt};
-    mpss::impl::OSBackend backend;
     KeyLivesIn(ksp_provider_handle);
     AnswerKeyProperties(Isolation::isolated);
-    EXPECT_EQ(nullptr, backend.open_key(location, {}, mpss::MinimumIsolation::hardware));
-    auto vbs = backend.open_key(location, {}, mpss::MinimumIsolation::mixed);
+    EXPECT_EQ(nullptr, mpss::KeyPair::Open("mock_win32_key", "os", mpss::MinimumIsolation::hardware));
+    auto vbs = mpss::KeyPair::Open("mock_win32_key", "os", mpss::MinimumIsolation::mixed);
     ASSERT_NE(nullptr, vbs);
     EXPECT_EQ(mpss::StorageTier::windows_vbs, vbs->key_info().storage_tier);
     EXPECT_FALSE(vbs->key_info().is_hardware_backed);
 
     KeyLivesIn(tpm_provider_handle);
-    auto tpm = backend.open_key(location, {}, mpss::MinimumIsolation::hardware);
+    auto tpm = mpss::KeyPair::Open("mock_win32_key", "os", mpss::MinimumIsolation::hardware);
     ASSERT_NE(nullptr, tpm);
     EXPECT_EQ(mpss::StorageTier::windows_tpm, tpm->key_info().storage_tier);
 }
 
-// Scenario: the host has no TPM, but can create and sign with a VBS key.
-// Expected behavior: named and default mixed availability succeed, hardware fails, and a failed
-// hardware probe does not affect subsequent mixed probes.
+// Scenario: the platform provider holds the key but does not report that it is hardware.
+// Expected behavior: the key is reported as unknown protection, which meets only the software minimum.
+TEST_F(WindowsKeyCreation, PlatformProviderThatIsNotHardwareHoldsUnknownProtection)
+{
+    KeyLivesIn(tpm_provider_handle);
+    AnswerKeyProperties(Isolation::unsupported, ERROR_SUCCESS, 0, NCRYPT_ECDSA_P256_ALGORITHM, {},
+                        NCRYPT_IMPL_SOFTWARE_FLAG);
+
+    EXPECT_EQ(nullptr, mpss::KeyPair::Open("mock_win32_key", "os", mpss::MinimumIsolation::hardware));
+    auto key = mpss::KeyPair::Open("mock_win32_key", "os");
+    ASSERT_NE(nullptr, key);
+    EXPECT_EQ(mpss::StorageTier::unknown, key->key_info().storage_tier);
+    EXPECT_FALSE(key->key_info().is_hardware_backed);
+}
+
+// Scenario: hardware and mixed availability are queried with a TPM, then without one, where a VBS
+// key can still be created and used.
+// Expected behavior: with a TPM both are available; without one only mixed is, and a failed
+// hardware probe does not affect the mixed probe that follows.
 TEST_F(WindowsKeyCreation, AvailabilitySeparatesHardwareAndMixedMinimums)
 {
     EXPECT_MODULE_FUNC_CALL(NCryptSignHash, _, _, _, _, _, _, _, _)
@@ -728,32 +747,18 @@ TEST_F(WindowsKeyCreation, AvailabilitySeparatesHardwareAndMixedMinimums)
             return ERROR_SUCCESS;
         });
 
+    // The backend-name form is used throughout because it is not cached, so these answers do not
+    // depend on which tests ran before.
     constexpr auto algorithm = mpss::Algorithm::ecdsa_secp256r1_sha256;
     EXPECT_TRUE(mpss::is_algorithm_available(algorithm, "os", mpss::MinimumIsolation::hardware));
-    EXPECT_TRUE(mpss::is_algorithm_available(algorithm, mpss::MinimumIsolation::hardware));
+    EXPECT_TRUE(mpss::is_algorithm_available(algorithm, "os", mpss::MinimumIsolation::mixed));
 
     FailTpmProvider();
     EXPECT_FALSE(mpss::is_algorithm_available(algorithm, "os", mpss::MinimumIsolation::hardware));
     EXPECT_TRUE(mpss::is_algorithm_available(algorithm, "os", mpss::MinimumIsolation::mixed));
-    EXPECT_TRUE(mpss::is_algorithm_available(algorithm, mpss::MinimumIsolation::mixed));
-    EXPECT_TRUE(mpss::is_algorithm_available(algorithm, "os", mpss::MinimumIsolation::mixed));
 
     RESTORE_MODULE_FUNC(NCryptSignHash);
     VERIFY_AND_CLEAR_MODULE_FUNC(NCryptSignHash);
-}
-
-// Scenario: the caller explicitly requests the minimum that accepts all existing keys.
-// Expected behavior: software fallback continues to create a key as it does for legacy calls.
-TEST_F(WindowsKeyCreation, SoftwareMinimumPreservesLegacyFallback)
-{
-    FailTpmProvider();
-    FailVbsCreate();
-
-    const mpss::KeyLocation location{.backend_name = "os", .name = "mock_win32_key", .device_id = std::nullopt};
-    auto key = mpss::KeyPair::Create(location, mpss::Algorithm::ecdsa_secp256r1_sha256, mpss::KeyPolicy::none,
-                                     mpss::MinimumIsolation::software);
-    ASSERT_NE(nullptr, key);
-    EXPECT_EQ(mpss::StorageTier::windows_software, key->key_info().storage_tier);
 }
 
 // Scenario: a caller asks for a key on a host with no hardware-isolated provider.

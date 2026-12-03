@@ -18,9 +18,11 @@ required on Linux, and unsupported on iOS/Android.
 **Windows protection is per key.** Creation tries TPM, VBS, then software storage; unsupported
 TPM algorithms can fall back without leaving an error. If the TPM provider cannot be opened and the
 TPM Base Services do not report that the machine has no TPM, creation fails rather than falling
-back, because a TPM may already hold the name. There is no minimum-storage-tier parameter. Read
+back, because a TPM may already hold the name. A [minimum isolation](#minimum-isolation) narrows
+the providers tried: `hardware` tries only the TPM, and `mixed` the TPM and then VBS. Read
 `key_info().storage_tier` for `StorageTier::windows_tpm`, `StorageTier::windows_vbs`, or
-`StorageTier::windows_software`.
+`StorageTier::windows_software`. A key in the TPM provider is reported as `windows_tpm` only if the
+provider reports that it is hardware, and as `StorageTier::unknown` otherwise.
 `is_hardware_backed` is **true only for TPM keys**. A VBS key is not exportable either, but its
 isolation rests on the hypervisor and its protection at rest on conditions MPSS cannot check, so it
 reports false; read the tier rather than the flag to tell VBS from software storage.
@@ -52,6 +54,7 @@ reports false; read the tier rather than the flag to tell VBS from software stor
   - [Handle Lifetime](#handle-lifetime)
   - [Serializing Key References](#serializing-key-references)
   - [Key Policies](#key-policies)
+  - [Minimum Isolation](#minimum-isolation)
   - [Supported Algorithms](#supported-algorithms)
   - [Standalone Verification](#standalone-verification)
   - [Error Handling](#error-handling)
@@ -109,7 +112,8 @@ false for unrelated reasons. `get_storage_tier_info()` answers for a tier withou
 Tiers are names, not a rank: compare one for equality, never order it. The values run in increasing
 protection within a platform, so `tier >= StorageTier::windows_tpm` passes every test written on one
 platform and then accepts `apple_keychain` and `android_software`, neither of which is hardware
-backing. `is_hardware_backed` is what ranks tiers against each other.
+backing. To compare tiers across platforms, use `meets_minimum_isolation()`; see
+[Minimum Isolation](#minimum-isolation).
 
 **An algorithm constrains which tiers are eligible, but does not settle which one a key gets.** On
 Apple, MPSS asks the Secure Enclave to hold every key and establishes from the key itself whether it
@@ -1082,6 +1086,48 @@ Apple user presence requires P-256 and an available Secure Enclave. The OS selec
 authentication, such as Touch ID, Face ID, or passcode; creation does not fall back to software.
 For YubiKey settings, see [Key Policy Configuration](#key-policy-configuration).
 
+### Minimum Isolation
+
+`Create`, `Open`, `is_algorithm_available`, and `get_available_algorithms` take an optional
+[`MinimumIsolation`](mpss/storage_tier.h), the least protection the caller accepts. It defaults to
+`MinimumIsolation::software`, which accepts every key.
+
+| Level | Meaning | Tiers that meet it |
+| --- | --- | --- |
+| `software` | Any key | Every tier, including `unknown` |
+| `mixed` | Isolated by hardware that shares the main processor with the operating system | Windows VBS, Android Trusted Environment and Unknown Secure, and every `hardware` tier |
+| `hardware` | Security hardware that a compromised operating system cannot read the key from | Windows TPM, Apple Secure Enclave, Android StrongBox, YubiKey PIV |
+
+A level is stricter than `is_hardware_backed`. An Android Trusted Environment key is hardware
+backed but meets only `mixed`, because the Trusted Environment runs on the main processor. Android
+before API level 31 cannot tell StrongBox from the Trusted Environment and reports both as Unknown
+Secure, so on Android 9 to 11 no key meets `hardware`. A firmware TPM cannot be told apart from a
+discrete one, and both meet `hardware`.
+
+`Open` returns a key only if its tier meets the minimum; a key that does not stays stored. `Create`
+places the key only in storage that meets the minimum. The Windows backend tries only the providers
+that can meet it, and every YubiKey key meets `hardware`. The Apple and Android backends do not yet
+select storage by protection, and refuse a minimum above `software` without creating a key. MPSS
+also checks every key it creates: one that does not meet the minimum is deleted and not returned,
+and if deleting it fails, the error says that it remains stored under the name.
+
+```cpp
+#include "mpss/mpss.h"
+
+// Fail rather than accept a key that a compromised operating system could read.
+auto key = mpss::KeyPair::Create("tpm-or-better", mpss::Algorithm::ecdsa_secp256r1_sha256,
+    mpss::KeyPolicy::none, mpss::MinimumIsolation::hardware);
+
+// Open it later with the same minimum.
+auto reopened = mpss::KeyPair::Open("tpm-or-better", mpss::MinimumIsolation::hardware);
+
+// The algorithms the default backend can create a key for at that level.
+std::vector<mpss::Algorithm> algorithms = mpss::get_available_algorithms(mpss::MinimumIsolation::hardware);
+```
+
+`meets_minimum_isolation(tier, minimum)` answers for a tier without a key in hand. The C API and
+the OpenSSL provider do not take a minimum; read the key's `storage_tier` instead.
+
 ### Supported Algorithms
 
 The library supports the following ECDSA algorithms:
@@ -1137,9 +1183,9 @@ these diagnostics are accompanied by OpenSSL's own error queue; see
 
 `is_algorithm_available()` returns `false` without an error for an unavailable algorithm;
 an unknown algorithm/backend or missing default backend sets an error.
-OS backends probe using a scratch key. YubiKey answers from static capabilities, even without
-a device. Default-backend queries cache positive results, so availability is not a readiness
-or storage-tier guarantee.
+OS backends probe using a scratch key, created at the requested minimum isolation. YubiKey answers
+from static capabilities, even without a device. Default-backend queries cache positive results
+for each algorithm and minimum, so availability is not a readiness or storage-tier guarantee.
 
 ### Thread Safety
 
