@@ -201,7 +201,8 @@ std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, 
         return nullptr;
     }
 
-    constexpr auto supported_policy = static_cast<std::uint64_t>(KeyPolicy::apple_secure_enclave_user_presence);
+    constexpr auto supported_policy =
+        static_cast<std::uint64_t>(KeyPolicy::apple_secure_enclave_user_presence | KeyPolicy::force_create);
     const auto raw_policy = static_cast<std::uint64_t>(policy);
     if (0 != (raw_policy & ~supported_policy))
     {
@@ -218,15 +219,25 @@ std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, 
         return nullptr;
     }
 
-    OpenKeyResult existing_key = try_open_key(key_name);
-    if (KeyProbeStatus::operational_error == existing_key.status)
+    if (KeyPolicy::none != (policy & KeyPolicy::force_create))
     {
-        return nullptr;
+        if (!utils::delete_key_from_all_tiers(key_name))
+        {
+            return nullptr;
+        }
     }
-    if (KeyProbeStatus::found == existing_key.status)
+    else
     {
-        mpss::utils::log_and_set_error("Key '{}' already exists.", name);
-        return nullptr;
+        OpenKeyResult existing_key = try_open_key(key_name);
+        if (KeyProbeStatus::operational_error == existing_key.status)
+        {
+            return nullptr;
+        }
+        if (KeyProbeStatus::found == existing_key.status)
+        {
+            mpss::utils::log_and_set_error("Key '{}' already exists.", name);
+            return nullptr;
+        }
     }
 
     if (secure_enclave_supported && ecdsa_secp256r1_sha256 == algorithm)

@@ -454,7 +454,7 @@ std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, 
         return nullptr;
     }
 
-    if (KeyPolicy::none != policy)
+    if (KeyPolicy::none != (policy & ~KeyPolicy::force_create))
     {
         mpss::utils::log_and_set_error("Android backend does not support the requested key policy.");
         return nullptr;
@@ -462,15 +462,18 @@ std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, 
 
     // Check if the key already exists. A probe that could not determine presence must not create, or an
     // existing key could be replaced.
-    OpenKeyResult existing_key = try_open_key(name);
-    if (KeyProbeStatus::operational_error == existing_key.status)
+    if (KeyPolicy::none == (policy & KeyPolicy::force_create))
     {
-        return nullptr;
-    }
-    if (KeyProbeStatus::found == existing_key.status)
-    {
-        mpss::utils::log_and_set_error("Key '{}' already exists.", name);
-        return nullptr;
+        OpenKeyResult existing_key = try_open_key(name);
+        if (KeyProbeStatus::operational_error == existing_key.status)
+        {
+            return nullptr;
+        }
+        if (KeyProbeStatus::found == existing_key.status)
+        {
+            mpss::utils::log_and_set_error("Key '{}' already exists.", name);
+            return nullptr;
+        }
     }
 
     mpss::utils::log_trace("Creating key '{}' with algorithm '{}' on Android backend.", name,
@@ -556,7 +559,9 @@ std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, 
         return nullptr;
     }
 
-    jni_object result(env, env->CallStaticObjectMethod(key_management, method, key_name.get(), algorithm_value.get()));
+    const jboolean force_create = KeyPolicy::none != (policy & KeyPolicy::force_create) ? JNI_TRUE : JNI_FALSE;
+    jni_object result(env,
+                      env->CallStaticObjectMethod(key_management, method, key_name.get(), algorithm_value.get(), force_create));
     if (utils::check_and_clear_exception(env, "calling KeyManagement.CreateKey"))
     {
         return nullptr;

@@ -57,6 +57,7 @@ static_assert(static_cast<std::uint64_t>(mpss::KeyPolicy::yubikey_touch_cached) 
               MPSS_KEY_POLICY_YUBIKEY_TOUCH_CACHED);
 static_assert(static_cast<std::uint64_t>(mpss::KeyPolicy::apple_secure_enclave_user_presence) ==
               MPSS_KEY_POLICY_APPLE_SECURE_ENCLAVE_USER_PRESENCE);
+static_assert(static_cast<std::uint64_t>(mpss::KeyPolicy::force_create) == MPSS_KEY_POLICY_FORCE_CREATE);
 
 // KeyPolicy packs several fields into one number, so a value that does not fit the field it belongs
 // to would be read as part of a neighboring field instead of being rejected. Each field's values
@@ -81,8 +82,10 @@ static_assert(
                 return false;
             }
         }
-        return (mpss::KeyPolicy::apple_secure_enclave_user_presence &
-                (mpss::yubikey_pin_mask | mpss::yubikey_touch_mask)) == mpss::KeyPolicy::none;
+        return ((mpss::KeyPolicy::apple_secure_enclave_user_presence | mpss::KeyPolicy::force_create) &
+                (mpss::yubikey_pin_mask | mpss::yubikey_touch_mask)) == mpss::KeyPolicy::none &&
+               (mpss::KeyPolicy::apple_secure_enclave_user_presence & mpss::KeyPolicy::force_create) ==
+                   mpss::KeyPolicy::none;
     }(),
     "every KeyPolicy value must fit inside the field it belongs to");
 

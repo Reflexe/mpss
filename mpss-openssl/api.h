@@ -34,6 +34,7 @@
 #define MPSS_KEY_POLICY_YUBIKEY_TOUCH_CACHED (3U << 4U)
 
 #define MPSS_KEY_POLICY_APPLE_SECURE_ENCLAVE_USER_PRESENCE (1ULL << 8U)
+#define MPSS_KEY_POLICY_FORCE_CREATE (1ULL << 9U)
 
 /**
  * @brief Storage tier constants for the "storage_tier" key parameter.

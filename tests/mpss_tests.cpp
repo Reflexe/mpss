@@ -2074,6 +2074,38 @@ TEST(KeyPolicyTest, CreateKeyWithPolicyNone)
     EXPECT_TRUE(key->verify(hash, signature));
 }
 
+// Scenario: a new key replaces an existing OS key with the same name without deleting it first.
+// Expected behavior: the old handle cannot use or delete the replacement, which remains usable.
+TEST(KeyPolicyTest, ForceCreateReplacesKeyAndInvalidatesOldHandle)
+{
+    if (!mpss::is_algorithm_available(ecdsa_secp256r1_sha256, "os"))
+    {
+        GTEST_SKIP() << "OS backend does not support P-256";
+    }
+
+    const std::string name = test_key_name("force_create_replaces");
+    SCOPE_GUARD(static_cast<void>(mpss::KeyPair::Delete(name, "os")));
+    ASSERT_TRUE(mpss::KeyPair::Delete(name, "os"));
+
+    auto old = mpss::KeyPair::Create(name, ecdsa_secp256r1_sha256, "os");
+    ASSERT_NE(nullptr, old);
+    auto replacement = mpss::KeyPair::Create(name, ecdsa_secp256r1_sha256, "os", KeyPolicy::force_create);
+    ASSERT_NE(nullptr, replacement) << mpss::get_error();
+
+    const std::vector<std::byte> hash(32, std::byte{0x2a});
+    std::vector<std::byte> old_signature(old->sign_hash_size());
+    EXPECT_EQ(0, old->sign_hash(hash, old_signature));
+    EXPECT_FALSE(old->delete_key());
+
+    const std::size_t signature_size = replacement->sign_hash(hash, {});
+    ASSERT_GT(signature_size, 0);
+    std::vector<std::byte> signature(signature_size);
+    const std::size_t written = replacement->sign_hash(hash, signature);
+    ASSERT_GT(written, 0);
+    signature.resize(written);
+    EXPECT_TRUE(replacement->verify(hash, signature));
+}
+
 // --- hex_string_to_bytes tests ---
 
 TEST(HexStringToBytesTest, ValidEvenLengthRoundTrips)

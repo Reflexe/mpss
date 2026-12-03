@@ -486,7 +486,14 @@ TEST(AndroidSecurityTest, ImportedKeyIsRefused)
     EXPECT_EQ(nullptr, mpss::KeyPair::Create(key_name, ecdsa_secp256r1_sha256));
     EXPECT_NE(std::string::npos, mpss::get_error().find("origin: imported")) << mpss::get_error();
 
-    EXPECT_TRUE(mpss::KeyPair::Delete(key_name)) << mpss::get_error();
+    std::unique_ptr<mpss::KeyPair> replaced =
+        mpss::KeyPair::Create(key_name, ecdsa_secp256r1_sha256, mpss::KeyPolicy::force_create);
+    ASSERT_NE(nullptr, replaced) << mpss::get_error();
+    replaced.reset();
+
+    std::unique_ptr<mpss::KeyPair> reopened = mpss::KeyPair::Open(key_name);
+    ASSERT_NE(nullptr, reopened) << mpss::get_error();
+    EXPECT_TRUE(reopened->delete_key()) << mpss::get_error();
 }
 
 TEST(AndroidSecurityTest, JavaCreateKeyRefusesNameStillOpen)

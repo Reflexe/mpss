@@ -412,20 +412,20 @@ CreateKeyResult CreateKeyInProvider(LPCWSTR provider_name, std::string_view name
     return {.outcome = CreateOutcome::created, .value = result};
 }
 
-CreateKeyResult CreateKeyTpm(std::string_view name, mpss::Algorithm algorithm)
+CreateKeyResult CreateKeyTpm(std::string_view name, mpss::Algorithm algorithm, DWORD flags)
 {
-    return CreateKeyInProvider(tpm_provider_name, name, algorithm, /* create_flags */ 0);
+    return CreateKeyInProvider(tpm_provider_name, name, algorithm, flags);
 }
 
 // VBS and software share a CNG provider and differ only by the require_vbs flag.
-CreateKeyResult CreateKeyVbs(std::string_view name, mpss::Algorithm algorithm)
+CreateKeyResult CreateKeyVbs(std::string_view name, mpss::Algorithm algorithm, DWORD flags)
 {
-    return CreateKeyInProvider(software_ksp_name, name, algorithm, require_vbs);
+    return CreateKeyInProvider(software_ksp_name, name, algorithm, require_vbs | flags);
 }
 
-CreateKeyResult CreateKeySoftware(std::string_view name, mpss::Algorithm algorithm)
+CreateKeyResult CreateKeySoftware(std::string_view name, mpss::Algorithm algorithm, DWORD flags)
 {
-    return CreateKeyInProvider(software_ksp_name, name, algorithm, /* create_flags */ 0);
+    return CreateKeyInProvider(software_ksp_name, name, algorithm, flags);
 }
 
 // Reads a wide-string key property. Returns nullopt when the property cannot be read.
@@ -616,7 +616,7 @@ std::unique_ptr<KeyPair> open_key(std::string_view name)
     return std::move(result.value);
 }
 
-bool delete_key(std::string_view name)
+bool clear_keys(std::string_view name, bool skip_unopenable)
 {
     if (name.empty())
     {
@@ -641,8 +641,11 @@ bool delete_key(std::string_view name)
         }
         if (mpss::impl::KeyProbeStatus::operational_error == opened.status)
         {
-            // The provider may hold the name, so the name cannot be reported as cleared.
-            undetermined = true;
+            // Force creation can overwrite an unopenable key in whichever provider accepts it.
+            if (!skip_unopenable)
+            {
+                undetermined = true;
+            }
             continue;
         }
 
@@ -672,6 +675,11 @@ bool delete_key(std::string_view name)
     return true;
 }
 
+bool delete_key(std::string_view name)
+{
+    return clear_keys(name, false);
+}
+
 std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, KeyPolicy policy)
 {
     const std::string key_name{name};
@@ -687,28 +695,40 @@ std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, 
         return nullptr;
     }
 
-    if (KeyPolicy::none != policy)
+    if (KeyPolicy::none != (policy & ~KeyPolicy::force_create))
     {
         mpss::utils::log_and_set_error("Windows backend does not support the requested key policy.");
         return nullptr;
     }
 
-    TryOpenKeyResult existing_key = try_open_key(name);
-    if (mpss::impl::KeyProbeStatus::operational_error == existing_key.status)
+    const bool force_create = KeyPolicy::none != (policy & KeyPolicy::force_create);
+    if (force_create)
     {
-        // The store could not be read, so the name was never established to be free. Creating here
-        // could write over a key that is already present.
-        return nullptr;
+        if (!clear_keys(name, true))
+        {
+            return nullptr;
+        }
+        utils::invalidate_key_generation(name);
     }
-    if (mpss::impl::KeyProbeStatus::found == existing_key.status)
+    else
     {
-        mpss::utils::log_and_set_error("Key '{}' already exists.", name);
-        return nullptr;
+        TryOpenKeyResult existing_key = try_open_key(name);
+        if (mpss::impl::KeyProbeStatus::operational_error == existing_key.status)
+        {
+            // The store could not be read, so the name was never established to be free. Creating here
+            // could write over a key that is already present.
+            return nullptr;
+        }
+        if (mpss::impl::KeyProbeStatus::found == existing_key.status)
+        {
+            mpss::utils::log_and_set_error("Key '{}' already exists.", name);
+            return nullptr;
+        }
     }
 
     struct key_storage_provider
     {
-        CreateKeyResult (*create_key)(std::string_view, mpss::Algorithm);
+        CreateKeyResult (*create_key)(std::string_view, mpss::Algorithm, DWORD);
         StorageTier storage_tier;
 
         // Whether the reported tier rests on per-key isolation evidence. The TPM provider is not
@@ -738,7 +758,8 @@ std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, 
     {
         mpss::utils::log_trace("Creating key '{}' with {} provider.", name,
                                get_storage_tier_info(provider.storage_tier).description);
-        const CreateKeyResult created = provider.create_key(name, algorithm);
+        const CreateKeyResult created =
+            provider.create_key(name, algorithm, force_create ? NCRYPT_OVERWRITE_KEY_FLAG : 0);
         const NCRYPT_KEY_HANDLE key_handle = created.value;
         if (0 != key_handle)
         {
