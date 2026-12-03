@@ -3,7 +3,7 @@
 
 parameters:
   configuration: 'Release'
-  preset: 'win-vs2022-x64'
+  preset: 'win-vs2026-x64'
   ninja: 'false'
 
 steps:

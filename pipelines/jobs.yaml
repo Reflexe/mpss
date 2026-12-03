@@ -38,7 +38,7 @@ jobs:
       steps:
       - template: windows.yaml
         parameters:
-          preset: 'win-vs2022-x64-with-yubikey-shared'
+          preset: 'win-vs2026-x64-with-yubikey-shared'
           ${{ if eq(parameters.debug, 'true') }}:
             configuration: 'Debug'
           ${{ if eq(parameters.debug, 'false') }}:
@@ -52,7 +52,7 @@ jobs:
       steps:
       - template: windows.yaml
         parameters:
-          preset: 'win-vs2022-x64-with-yubikey'
+          preset: 'win-vs2026-x64-with-yubikey'
           ${{ if eq(parameters.debug, 'true') }}:
             configuration: 'Debug'
           ${{ if eq(parameters.debug, 'false') }}:
@@ -66,7 +66,7 @@ jobs:
       steps:
       - template: windows.yaml
         parameters:
-          preset: 'win-vs2022-x64-shared'
+          preset: 'win-vs2026-x64-shared'
           ${{ if eq(parameters.debug, 'true') }}:
             configuration: 'Debug'
           ${{ if eq(parameters.debug, 'false') }}:
@@ -80,7 +80,7 @@ jobs:
       steps:
       - template: windows.yaml
         parameters:
-          preset: 'win-vs2022-x64'
+          preset: 'win-vs2026-x64'
           ${{ if eq(parameters.debug, 'true') }}:
             configuration: 'Debug'
           ${{ if eq(parameters.debug, 'false') }}:
