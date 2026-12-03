@@ -243,8 +243,8 @@ Only some backends offer it:
 | --- | --- |
 | YubiKey PIV | `yubikey_touch_always` |
 | Apple Secure Enclave | `apple_secure_enclave_user_presence` |
-| Windows | None; a nonzero `KeyPolicy` is rejected |
-| Android | None; a nonzero `KeyPolicy` is rejected |
+| Windows | None |
+| Android | None |
 
 Windows and Android have platform facilities for this that MPSS does not expose.
 `yubikey_pin_always` requires PIN verification for every operation, but a PIN can come from
@@ -1065,11 +1065,12 @@ lifetime. It contains these packed fields:
 | 0-3 | PIN policy | YubiKey |
 | 4-7 | Touch policy | YubiKey |
 | 8 | User presence | Apple Secure Enclave |
-| 9-63 | Reserved | |
+| 9 | `force_create` (replace an existing key with the same name) | Windows, Apple, Android |
+| 10-63 | Reserved | |
 
 Zero leaves a field unset, using environment settings or backend defaults; `KeyPolicy::none`
 leaves all fields unset. Creation fails if the backend cannot enforce a requested policy.
-Windows and Android accept only `none`.
+Windows and Android accept `none` or `force_create`.
 
 All policy constants and YubiKey field masks are defined in every build, including the
 matching `MPSS_KEY_POLICY_*` C macros. Backend availability still depends on build options.
@@ -1080,6 +1081,10 @@ matching `MPSS_KEY_POLICY_*` C macros. Backend availability still depends on bui
 // On Apple platforms, require system user authentication whenever this key signs.
 auto key = mpss::KeyPair::Create("user-present-key", mpss::Algorithm::ecdsa_secp256r1_sha256, "os",
     mpss::KeyPolicy::apple_secure_enclave_user_presence);
+
+// Replace a named OS key even if its stored data cannot be opened; old handles become invalid.
+auto replacement = mpss::KeyPair::Create("my-key", mpss::Algorithm::ecdsa_secp256r1_sha256, "os",
+    mpss::KeyPolicy::force_create);
 
 // Fields combine with '|'; unset fields fall back to environment variables and defaults.
 auto yk_key = mpss::KeyPair::Create("my-yubikey-key", mpss::Algorithm::ecdsa_secp384r1_sha384, "yubikey",

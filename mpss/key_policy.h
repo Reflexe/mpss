@@ -21,7 +21,8 @@ namespace mpss
  * - Bits 0-3:  YubiKey PIN policy (4-bit field).
  * - Bits 4-7:  YubiKey touch policy (4-bit field).
  * - Bit 8:      Apple Secure Enclave user presence.
- * - Bits 9-63:  Reserved for other backends.
+ * - Bit 9:      Replace an existing key with the same name.
+ * - Bits 10-63: Reserved for other backends.
  *
  * The layout is fixed, so every constant is defined regardless of which backends this build
  * includes. Naming a policy a backend cannot enforce is rejected at runtime by that backend rather
@@ -46,6 +47,7 @@ enum class MPSS_DECOR KeyPolicy : std::uint64_t
     // Values 4-15 reserved (auto, future policies).
 
     apple_secure_enclave_user_presence = 1ULL << 8U, /**< Require system user authentication when this key signs. */
+    force_create = 1ULL << 9U, /**< Replace any existing key with this name. Old handles become invalid. */
 };
 
 /** @brief Group mask for YubiKey PIN policy (bits 0-3). */

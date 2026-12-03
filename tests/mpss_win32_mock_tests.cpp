@@ -1417,6 +1417,119 @@ TEST_F(WindowsKeyCreation, DeleteByNameFailsWhenAProviderCannotAnswer)
     EXPECT_TRUE(mpss::has_error());
 }
 
+// Scenario: an existing TPM key is replaced by name, leaving its old handle alive.
+// Expected behavior: the old key is deleted, overwrite is requested and its handle is invalid.
+TEST_F(WindowsKeyCreation, ForceCreateReplacesKeyAndInvalidatesHandle)
+{
+    auto old = CreateOsKey();
+    ASSERT_NE(nullptr, old);
+    KeyLivesIn(tpm_provider_handle);
+
+    int deletes = 0;
+    EXPECT_MODULE_FUNC_CALL(NCryptDeleteKey, _, _)
+        .Times(AnyNumber())
+        .WillRepeatedly([&deletes](NCRYPT_KEY_HANDLE, DWORD) -> SECURITY_STATUS {
+            ++deletes;
+            return ERROR_SUCCESS;
+        });
+    EXPECT_MODULE_FUNC_CALL(NCryptCreatePersistedKey, _, _, _, _, _, _)
+        .Times(1)
+        .WillOnce(
+            [](NCRYPT_PROV_HANDLE, NCRYPT_KEY_HANDLE *out, LPCWSTR, LPCWSTR, DWORD, DWORD flags) -> SECURITY_STATUS {
+                EXPECT_NE(0U, flags & NCRYPT_OVERWRITE_KEY_FLAG);
+                *out = fake_key_handle;
+                return ERROR_SUCCESS;
+            });
+
+    auto replacement = mpss::KeyPair::Create("mock_win32_key", mpss::Algorithm::ecdsa_secp256r1_sha256, "os",
+                                             mpss::KeyPolicy::force_create);
+    ASSERT_NE(nullptr, replacement) << mpss::get_error();
+    EXPECT_EQ(1, deletes);
+    const std::vector<std::byte> hash(32, std::byte{0x2a});
+    std::vector<std::byte> signature(old->sign_hash_size());
+    EXPECT_EQ(0, old->sign_hash(hash, signature));
+    EXPECT_FALSE(old->delete_key());
+}
+
+// Scenario: the same name is held in both Windows providers.
+// Expected behavior: forcing creation deletes both keys before creating the replacement.
+TEST_F(WindowsKeyCreation, ForceCreateClearsCrossProviderDuplicates)
+{
+    KeyLivesInEveryProvider();
+    int deletes = 0;
+    EXPECT_MODULE_FUNC_CALL(NCryptDeleteKey, _, _)
+        .Times(AnyNumber())
+        .WillRepeatedly([&deletes](NCRYPT_KEY_HANDLE, DWORD) -> SECURITY_STATUS {
+            ++deletes;
+            return ERROR_SUCCESS;
+        });
+
+    auto key = mpss::KeyPair::Create("mock_win32_key", mpss::Algorithm::ecdsa_secp256r1_sha256, "os",
+                                     mpss::KeyPolicy::force_create);
+    ASSERT_NE(nullptr, key) << mpss::get_error();
+    EXPECT_EQ(2, deletes);
+}
+
+// Scenario: a corrupt key cannot be opened, although the provider can still create keys.
+// Expected behavior: forcing creation skips the failed probe and overwrites the stored name.
+TEST_F(WindowsKeyCreation, ForceCreateOverwritesUnopenableKey)
+{
+    EXPECT_MODULE_FUNC_CALL(NCryptOpenKey, _, _, _, _, _).Times(AnyNumber()).WillRepeatedly(Return(status_failure));
+    EXPECT_MODULE_FUNC_CALL(NCryptCreatePersistedKey, _, _, _, _, _, _)
+        .Times(1)
+        .WillOnce(
+            [](NCRYPT_PROV_HANDLE, NCRYPT_KEY_HANDLE *out, LPCWSTR, LPCWSTR, DWORD, DWORD flags) -> SECURITY_STATUS {
+                EXPECT_NE(0U, flags & NCRYPT_OVERWRITE_KEY_FLAG);
+                *out = fake_key_handle;
+                return ERROR_SUCCESS;
+            });
+
+    auto key = mpss::KeyPair::Create("mock_win32_key", mpss::Algorithm::ecdsa_secp256r1_sha256, "os",
+                                     mpss::KeyPolicy::force_create);
+    ASSERT_NE(nullptr, key) << mpss::get_error();
+}
+
+// Scenario: a TPM is absent and VBS cannot create a key, leaving the Software KSP as fallback.
+// Expected behavior: both fallback attempts carry the overwrite flag.
+TEST_F(WindowsKeyCreation, ForceCreatePassesOverwriteToFallbackProviders)
+{
+    FailTpmProvider();
+    int fallback_attempts = 0;
+    EXPECT_MODULE_FUNC_CALL(NCryptCreatePersistedKey, _, _, _, _, _, _)
+        .Times(2)
+        .WillRepeatedly([&fallback_attempts](NCRYPT_PROV_HANDLE provider, NCRYPT_KEY_HANDLE *out, LPCWSTR, LPCWSTR,
+                                             DWORD, DWORD flags) -> SECURITY_STATUS {
+            EXPECT_EQ(ksp_provider_handle, provider);
+            EXPECT_NE(0U, flags & NCRYPT_OVERWRITE_KEY_FLAG);
+            ++fallback_attempts;
+            if (0 != (flags & require_vbs_flag))
+            {
+                return status_failure;
+            }
+            *out = fake_key_handle;
+            return ERROR_SUCCESS;
+        });
+
+    auto key = mpss::KeyPair::Create("mock_win32_key", mpss::Algorithm::ecdsa_secp256r1_sha256, "os",
+                                     mpss::KeyPolicy::force_create);
+    ASSERT_NE(nullptr, key) << mpss::get_error();
+    EXPECT_EQ(2, fallback_attempts);
+}
+
+// Scenario: the provider opens an existing key but refuses to delete it.
+// Expected behavior: force creation stops rather than leaving a second provider holding the name.
+TEST_F(WindowsKeyCreation, ForceCreateStopsWhenAnExistingKeyCannotBeDeleted)
+{
+    KeyLivesIn(tpm_provider_handle);
+    EXPECT_MODULE_FUNC_CALL(NCryptDeleteKey, _, _).Times(1).WillOnce(Return(status_failure));
+    EXPECT_MODULE_FUNC_CALL(NCryptCreatePersistedKey, _, _, _, _, _, _).Times(0);
+
+    auto key = mpss::KeyPair::Create("mock_win32_key", mpss::Algorithm::ecdsa_secp256r1_sha256, "os",
+                                     mpss::KeyPolicy::force_create);
+    EXPECT_EQ(nullptr, key);
+    EXPECT_THAT(mpss::get_error(), HasSubstr("Could not clear key"));
+}
+
 } // namespace
 
 int main(int argc, char *argv[])

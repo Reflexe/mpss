@@ -255,34 +255,50 @@ public class KeyManagement {
      *         the hold back included.
      */
     public static Long CreateKey(String keyName, Algorithm algorithm, boolean strongBoxOnly) {
+        return CreateKey(keyName, algorithm, strongBoxOnly, false);
+    }
+
+    /**
+     * Create a new long-term key, optionally replacing an existing alias.
+     * Tries to create first in StrongBox when supported, then falls back to AndroidKeyStore.
+     * @param keyName Name of the key to create.
+     * @param algorithm Algorithm for the key.
+     * @param strongBoxOnly Whether to create the key only in StrongBox, without the fallback.
+     * @param forceCreate True to replace an existing alias and invalidate prior handles.
+     * @return The generation the hold was taken on, or null if the key could not be created. The
+     *         handle keeps it and presents it with every operation it makes, the release that gives
+     *         the hold back included.
+     */
+    public static Long CreateKey(String keyName, Algorithm algorithm, boolean strongBoxOnly, boolean forceCreate) {
         ClearError();
         synchronized (_keyLock) {
             try {
                 if (null == keyName) throw new IllegalArgumentException("keyName is null.");
                 if (null == algorithm) throw new IllegalArgumentException("algorithm is null.");
 
-                // Fail-closed existence check. containsAlias tests presence without loading the key, so
-                // a transiently unloadable key still reports as present, and if existence cannot be
-                // determined we refuse to create rather than overwriting a live key.
-                try {
-                    KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-                    ks.load(null);
-                    if (ks.containsAlias(keyName)) {
-                        String msg = "Key with same name already exists: " + keyName;
+                // Normal creation refuses an existing alias even when its key cannot be loaded.
+                // Forced creation lets AndroidKeyStore replace the alias during generation.
+                if (!forceCreate) {
+                    try {
+                        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+                        ks.load(null);
+                        if (ks.containsAlias(keyName)) {
+                            String msg = "Key with same name already exists: " + keyName;
+                            Log.e("MPSS", msg);
+                            SetError(msg);
+                            return null;
+                        }
+                    } catch (KeyStoreException | IOException | CertificateException | NoSuchAlgorithmException ex) {
+                        String msg = "Could not determine whether key exists; refusing to create: " + ex.toString();
                         Log.e("MPSS", msg);
                         SetError(msg);
                         return null;
                     }
-                } catch (KeyStoreException | IOException | CertificateException | NoSuchAlgorithmException ex) {
-                    String msg = "Could not determine whether key exists; refusing to create: " + ex.toString();
-                    Log.e("MPSS", msg);
-                    SetError(msg);
-                    return null;
                 }
 
-                // A cached entry belongs to open handles; creating over it would splice a new key
-                // into their generation.
-                if (null != MemKeyStore.GetKey(keyName)) {
+                // Normal creation refuses an open key. Forced creation replaces the cache entry
+                // after generation, invalidating handles to its previous generation.
+                if (!forceCreate && null != MemKeyStore.GetKey(keyName)) {
                     String msg = "Key with same name is still open: " + keyName;
                     Log.e("MPSS", msg);
                     SetError(msg);
