@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <cstring>
 #include <gtest/gtest.h>
+#include <map>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -277,8 +278,9 @@ void MinimumIsolationIsEnforced(Algorithm algorithm, std::string_view suffix)
     for (const mpss::MinimumIsolation minimum : {software, mixed, hardware})
     {
         const std::unique_ptr<mpss::KeyPair> handle = mpss::KeyPair::Open(key_name, minimum);
-        EXPECT_EQ(mpss::meets_minimum_isolation(tier, minimum), nullptr != handle)
-            << "minimum " << static_cast<int>(minimum);
+        const bool meets = mpss::meets_minimum_isolation(tier, minimum);
+        EXPECT_EQ(meets, nullptr != handle) << "minimum " << static_cast<int>(minimum);
+        EXPECT_EQ(!meets, mpss::has_error()) << "minimum " << static_cast<int>(minimum);
     }
 
     // An open refused for its minimum leaves the key stored.
@@ -293,7 +295,10 @@ void MinimumIsolationIsEnforced(Algorithm algorithm, std::string_view suffix)
         if (nullptr == created)
         {
             EXPECT_TRUE(mpss::has_error());
+
+            // A clean negative: the name is established to be free, not merely unreadable.
             EXPECT_EQ(nullptr, mpss::KeyPair::Open(key_name)) << "minimum " << static_cast<int>(minimum);
+            EXPECT_FALSE(mpss::has_error()) << mpss::get_error();
             continue;
         }
         EXPECT_TRUE(mpss::meets_minimum_isolation(created->key_info().storage_tier, minimum))
@@ -597,45 +602,53 @@ TEST(StorageTiers, OnlySecureHardwareTiersClaimHardwareBacking)
 
 // Scenario: every tier is compared with each minimum, as are a tier this build does not know and a
 // value that is not a level.
-// Expected behavior: mixed and hardware follow the tier rather than its hardware backing; an unknown
-// tier meets only software, and no tier meets a value that is not a level.
+// Expected behavior: each tier meets the levels up to its own and no others, following the tier
+// rather than its hardware backing; an unknown tier meets only software, and no tier meets a value
+// that is not a level.
 TEST(StorageTiers, MinimumIsolationUsesTierNotHardwareFlag)
 {
     using enum mpss::StorageTier;
+    using Level = mpss::MinimumIsolation;
+    const std::map<mpss::StorageTier, Level> strongest{
+        {unknown, Level::software},
+        {windows_software, Level::software},
+        {windows_vbs, Level::mixed},
+        {windows_tpm, Level::hardware},
+        {apple_keychain, Level::software},
+        {apple_secure_enclave, Level::hardware},
+        {android_software, Level::software},
+        {android_unknown_secure, Level::mixed},
+        {android_trusted_environment, Level::mixed},
+        {android_strongbox, Level::hardware},
+        {yubikey_piv, Level::hardware},
+    };
+    ASSERT_EQ(mpss::storage_tiers.size(), strongest.size());
+
     for (const mpss::StorageTierInfo &info : mpss::storage_tiers)
     {
-        EXPECT_TRUE(mpss::meets_minimum_isolation(info.tier, mpss::MinimumIsolation::software));
-        EXPECT_FALSE(mpss::meets_minimum_isolation(info.tier, mpss::MinimumIsolation::count));
+        const Level expected = strongest.at(info.tier);
+        EXPECT_EQ(expected, info.isolation) << info.description;
+        for (const Level minimum : {Level::software, Level::mixed, Level::hardware})
+        {
+            EXPECT_EQ(expected >= minimum, mpss::meets_minimum_isolation(info.tier, minimum))
+                << info.description << ", minimum " << static_cast<int>(minimum);
+        }
+        EXPECT_FALSE(mpss::meets_minimum_isolation(info.tier, Level::count)) << info.description;
     }
-    for (const auto tier : {windows_vbs, windows_tpm, apple_secure_enclave, android_unknown_secure,
-                            android_trusted_environment, android_strongbox, yubikey_piv})
-    {
-        EXPECT_TRUE(mpss::meets_minimum_isolation(tier, mpss::MinimumIsolation::mixed));
-    }
-    for (const auto tier : {windows_tpm, apple_secure_enclave, android_strongbox, yubikey_piv})
-    {
-        EXPECT_TRUE(mpss::meets_minimum_isolation(tier, mpss::MinimumIsolation::hardware));
-    }
-    for (const auto tier : {unknown, windows_software, apple_keychain, android_software})
-    {
-        EXPECT_FALSE(mpss::meets_minimum_isolation(tier, mpss::MinimumIsolation::mixed));
-    }
-    for (const auto tier : {unknown, windows_software, windows_vbs, apple_keychain, android_software,
-                            android_unknown_secure, android_trusted_environment})
-    {
-        EXPECT_FALSE(mpss::meets_minimum_isolation(tier, mpss::MinimumIsolation::hardware));
-    }
-    EXPECT_TRUE(mpss::meets_minimum_isolation(static_cast<mpss::StorageTier>(255), mpss::MinimumIsolation::software));
-    EXPECT_FALSE(mpss::meets_minimum_isolation(static_cast<mpss::StorageTier>(255), mpss::MinimumIsolation::mixed));
+
+    EXPECT_TRUE(mpss::meets_minimum_isolation(static_cast<mpss::StorageTier>(255), Level::software));
+    EXPECT_FALSE(mpss::meets_minimum_isolation(static_cast<mpss::StorageTier>(255), Level::mixed));
 }
 
-// Scenario: callers supply a value that is not a level, including with a backend that does not exist.
-// Expected behavior: create, open, and availability reject it as an invalid minimum before
-// resolving where the key would be.
+// Scenario: callers supply a value that is not a level.
+// Expected behavior: create, open, and availability reject it as an invalid minimum. Where the
+// YubiKey backend is built, an unusable device default would fail name resolution, so its error
+// shows that the minimum is checked first.
 TEST_F(MPSS, InvalidMinimumFailsAtPublicBoundary)
 {
     const auto invalid = static_cast<mpss::MinimumIsolation>(255);
     const std::string key_name = test_key_name("invalid_minimum");
+    SCOPE_GUARD(MPSS::DeleteKey(key_name));
     const mpss::KeyLocation location{.backend_name = "os", .name = key_name, .device_id = std::nullopt};
     const std::string invalid_minimum = "Invalid minimum isolation level.";
 
@@ -644,15 +657,22 @@ TEST_F(MPSS, InvalidMinimumFailsAtPublicBoundary)
     EXPECT_EQ(invalid_minimum, mpss::get_error());
     EXPECT_EQ(nullptr, mpss::KeyPair::Open(location, invalid));
     EXPECT_EQ(invalid_minimum, mpss::get_error());
-    EXPECT_EQ(nullptr, mpss::KeyPair::Create(key_name, mpss::Algorithm::ecdsa_secp256r1_sha256, "no_such_backend",
-                                             mpss::KeyPolicy::none, invalid));
-    EXPECT_EQ(invalid_minimum, mpss::get_error());
-    EXPECT_EQ(nullptr, mpss::KeyPair::Open(key_name, "no_such_backend", invalid));
-    EXPECT_EQ(invalid_minimum, mpss::get_error());
     EXPECT_FALSE(mpss::is_algorithm_available(mpss::Algorithm::ecdsa_secp256r1_sha256, invalid));
     EXPECT_EQ(invalid_minimum, mpss::get_error());
     EXPECT_TRUE(mpss::get_available_algorithms(invalid).empty());
     EXPECT_EQ(invalid_minimum, mpss::get_error());
+
+    const std::vector<const char *> backends = mpss::get_available_backends();
+    if (backends.end() != std::ranges::find(backends, std::string_view{"yubikey"}))
+    {
+        const ScopedEnvironmentVariable serial{"MPSS_YUBIKEY_SERIAL"};
+        serial.set("not a serial");
+        EXPECT_EQ(nullptr, mpss::KeyPair::Create(key_name, mpss::Algorithm::ecdsa_secp256r1_sha256, "yubikey",
+                                                 mpss::KeyPolicy::none, invalid));
+        EXPECT_EQ(invalid_minimum, mpss::get_error());
+        EXPECT_EQ(nullptr, mpss::KeyPair::Open(key_name, "yubikey", invalid));
+        EXPECT_EQ(invalid_minimum, mpss::get_error());
+    }
 }
 
 TEST_F(MPSS, ReopenReportsTheSameProtection256)

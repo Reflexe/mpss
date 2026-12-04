@@ -725,6 +725,26 @@ TEST_F(WindowsKeyCreation, PlatformProviderThatIsNotHardwareHoldsUnknownProtecti
     EXPECT_FALSE(key->key_info().is_hardware_backed);
 }
 
+// Scenario: the platform provider creates the key but does not report that it is hardware, and the
+// minimum is mixed.
+// Expected behavior: the platform provider's key is deleted and the key is created with VBS instead.
+TEST_F(WindowsKeyCreation, MixedMinimumMovesPastAPlatformProviderThatIsNotHardware)
+{
+    AnswerKeyProperties(Isolation::isolated, ERROR_SUCCESS, 0, NCRYPT_ECDSA_P256_ALGORITHM, {},
+                        NCRYPT_IMPL_SOFTWARE_FLAG);
+    int deleted = 0;
+    EXPECT_MODULE_FUNC_CALL(NCryptDeleteKey, fake_key_handle, _).WillOnce([&deleted](NCRYPT_KEY_HANDLE, DWORD) {
+        ++deleted;
+        return static_cast<SECURITY_STATUS>(ERROR_SUCCESS);
+    });
+
+    auto key = mpss::KeyPair::Create("mock_win32_key", mpss::Algorithm::ecdsa_secp256r1_sha256, "os",
+                                     mpss::KeyPolicy::none, mpss::MinimumIsolation::mixed);
+    ASSERT_NE(nullptr, key);
+    EXPECT_EQ(mpss::StorageTier::windows_vbs, key->key_info().storage_tier);
+    EXPECT_EQ(1, deleted);
+}
+
 // Scenario: hardware and mixed availability are queried with a TPM, then without one, where a VBS
 // key can still be created and used.
 // Expected behavior: with a TPM both are available; without one only mixed is, and a failed
@@ -738,7 +758,7 @@ TEST_F(WindowsKeyCreation, AvailabilitySeparatesHardwareAndMixedMinimums)
             *written = 64;
             if (nullptr != out)
             {
-                if (size < 64)
+                if (64 > size)
                 {
                     return status_failure;
                 }

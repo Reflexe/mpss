@@ -15,6 +15,7 @@
 #include <optional>
 #include <string>
 #include <tbs.h>
+#include <utility>
 
 namespace
 {
@@ -212,8 +213,8 @@ VirtualIsolation GetVirtualIsolation(NCRYPT_KEY_HANDLE key_handle)
         return VirtualIsolation::not_isolated;
     }
 
-    mpss::utils::log_and_set_error("NCryptGetProperty (virtual isolation) failed with error code {}.",
-                                   mpss::utils::to_hex(status));
+    mpss::utils::set_error(
+        std::format("NCryptGetProperty (virtual isolation) failed with error code {}.", mpss::utils::to_hex(status)));
     return VirtualIsolation::indeterminate;
 }
 
@@ -235,7 +236,7 @@ mpss::StorageTier GetPlatformProviderTier()
     const SECURITY_STATUS status =
         ::NCryptGetProperty(provider_handle, NCRYPT_IMPL_TYPE_PROPERTY, reinterpret_cast<PBYTE>(&impl_type),
                             sizeof(impl_type), &output_size, /* dwFlags */ 0);
-    if (ERROR_SUCCESS != status)
+    if (ERROR_SUCCESS != status || sizeof(impl_type) != output_size)
     {
         mpss::utils::log_warning("NCryptGetProperty (implementation type) failed with error code {}.",
                                  mpss::utils::to_hex(status));
@@ -314,7 +315,7 @@ OpenKeyResult GetKey(std::string_view name, mpss::StorageTier *storage_tier)
     // constrains the verdict when the ladder found nothing at all.
     if (found == tpm_key.status)
     {
-        *storage_tier = GetPlatformProviderTier();
+        *storage_tier = mpss::StorageTier::windows_tpm;
         return tpm_key;
     }
 
@@ -324,6 +325,8 @@ OpenKeyResult GetKey(std::string_view name, mpss::StorageTier *storage_tier)
         if (VirtualIsolation::indeterminate == isolation)
         {
             ::NCryptFreeObject(ksp_key.value);
+            const std::string reason{mpss::get_error()};
+            mpss::utils::log_and_set_error("Could not establish the protection of key '{}': {}", name, reason);
             return {.status = operational_error, .value = 0};
         }
 
@@ -460,6 +463,58 @@ CreateKeyResult CreateKeySoftware(std::string_view name, mpss::Algorithm algorit
 {
     return CreateKeyInProvider(software_ksp_name, name, algorithm, /* create_flags */ 0);
 }
+
+// A key this backend has just created and not yet handed to a key pair. Should anything throw before
+// then, the key is deleted rather than left stored under the name.
+class CreatedKey
+{
+  public:
+    explicit CreatedKey(NCRYPT_KEY_HANDLE handle) noexcept : handle_{handle}
+    {
+    }
+
+    ~CreatedKey()
+    {
+        if (0 != handle_)
+        {
+            static_cast<void>(delete_key());
+        }
+    }
+
+    CreatedKey(const CreatedKey &) = delete;
+    CreatedKey &operator=(const CreatedKey &) = delete;
+    CreatedKey(CreatedKey &&) = delete;
+    CreatedKey &operator=(CreatedKey &&) = delete;
+
+    [[nodiscard]]
+    NCRYPT_KEY_HANDLE get() const noexcept
+    {
+        return handle_;
+    }
+
+    // Hands the handle to the key pair that now owns it.
+    void release() noexcept
+    {
+        handle_ = 0;
+    }
+
+    // NCryptDeleteKey frees the handle on success. On failure the key stays stored and only the
+    // handle is freed.
+    [[nodiscard]]
+    SECURITY_STATUS delete_key() noexcept
+    {
+        const NCRYPT_KEY_HANDLE handle = std::exchange(handle_, 0);
+        const SECURITY_STATUS status = ::NCryptDeleteKey(handle, /* dwFlags */ 0);
+        if (ERROR_SUCCESS != status)
+        {
+            ::NCryptFreeObject(handle);
+        }
+        return status;
+    }
+
+  private:
+    NCRYPT_KEY_HANDLE handle_;
+};
 
 // Reads a wide-string key property. Returns nullopt when the property cannot be read.
 std::optional<std::wstring> GetWideStringProperty(NCRYPT_KEY_HANDLE key_handle, LPCWSTR property)
@@ -598,6 +653,12 @@ TryOpenKeyResult try_open_key(std::string_view name)
             ::NCryptFreeObject(key_handle);
         }
     });
+
+    // The platform provider is asked whether it is hardware once the handle has an owner.
+    if (StorageTier::windows_tpm == storage_tier)
+    {
+        storage_tier = GetPlatformProviderTier();
+    }
 
     // The key store is shared, so a name can be held by a key this backend did not create. MPSS
     // prohibits private key export on every key it creates, and a key that permits it cannot offer
@@ -746,15 +807,16 @@ std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, 
         StorageTier storage_tier;
 
         // Whether the reported tier rests on per-key isolation evidence. The TPM provider is not
-        // verified this way: it does not implement the isolation property, and holding the key is
-        // itself the evidence. The software KSP holds both isolated and ordinary keys, so a key
-        // created there must be classified by what the key reports, not by the flag that was asked
-        // for. Isolation decides the description rather than this flag: only the TPM provider
-        // reports hardware backing, for the reason the open path gives.
+        // verified this way: it does not implement the isolation property, and holding the key, in a
+        // provider that reports that it is hardware, is itself the evidence. The software KSP holds
+        // both isolated and ordinary keys, so a key created there must be classified by what the key
+        // reports, not by the flag that was asked for. Isolation decides the description rather than
+        // this flag: only the TPM provider reports hardware backing, for the reason the open path
+        // gives.
         bool verify_virtual_isolation;
     };
 
-    // Strongest protection first: the first provider that meets the minimum and creates a key wins.
+    // Strongest protection first: the first key created that meets the minimum wins.
     static constexpr std::array create_providers = {
         key_storage_provider{CreateKeyTpm, StorageTier::windows_tpm, false},
         key_storage_provider{CreateKeyVbs, StorageTier::windows_vbs, true},
@@ -768,6 +830,14 @@ std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, 
     // while the new key is being created.
     const std::uint64_t generation = utils::current_key_generation(name);
 
+    const auto add_error = [&errors](StorageTier tier, std::string_view reason) {
+        if (!errors.empty())
+        {
+            errors += "; ";
+        }
+        errors += std::string{get_storage_tier_info(tier).description} + ": " + std::string{reason};
+    };
+
     for (const key_storage_provider &provider : create_providers)
     {
         if (!meets_minimum_isolation(provider.storage_tier, minimum))
@@ -777,78 +847,88 @@ std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, 
         mpss::utils::log_trace("Creating key '{}' with {} provider.", name,
                                get_storage_tier_info(provider.storage_tier).description);
         const CreateKeyResult created = provider.create_key(name, algorithm);
-        const NCRYPT_KEY_HANDLE key_handle = created.value;
-        if (0 != key_handle)
+        if (0 == created.value)
         {
-            // A key this call will not return must not stay stored under the name.
-            const auto discard = [&name, key_handle](const std::string &reason) -> std::unique_ptr<KeyPair> {
-                const SECURITY_STATUS status = ::NCryptDeleteKey(key_handle, /* dwFlags */ 0);
-                if (ERROR_SUCCESS != status)
-                {
-                    ::NCryptFreeObject(key_handle);
-                    mpss::utils::log_and_set_error("{} Deleting it failed with error code {}, so it remains stored "
-                                                   "under the name until it is deleted.",
-                                                   reason, mpss::utils::to_hex(status));
-                    return nullptr;
-                }
-                utils::invalidate_key_generation(name);
-                mpss::utils::log_and_set_error("{}", reason);
+            add_error(provider.storage_tier, mpss::utils::get_error());
+
+            // The next provider's namespace may be free, and creating there plants a duplicate that a
+            // later open could resolve to instead of this key. The create is the atomic reservation, so
+            // its answer holds where the check above the walk can already be stale.
+            if (CreateOutcome::name_taken == created.outcome)
+            {
+                mpss::utils::log_and_set_error("Key '{}' already exists.", name);
                 return nullptr;
-            };
-
-            StorageTier storage_tier = provider.storage_tier;
-            if (StorageTier::windows_tpm == storage_tier)
-            {
-                storage_tier = GetPlatformProviderTier();
             }
+            continue;
+        }
 
-            if (provider.verify_virtual_isolation)
+        CreatedKey key{created.value};
+
+        // Deletes a key this call will not return. Returns false, with the error set, if it stays stored.
+        const auto discard = [&key, &name](const std::string &reason) {
+            const SECURITY_STATUS status = key.delete_key();
+            if (ERROR_SUCCESS != status)
             {
-                const VirtualIsolation isolation = GetVirtualIsolation(key_handle);
-                if (VirtualIsolation::indeterminate == isolation)
-                {
-                    return discard(std::format("Could not establish the protection of created key '{}': {}", name,
-                                               mpss::get_error()));
-                }
-                if (VirtualIsolation::not_isolated == isolation)
-                {
-                    // The key was created but is not isolated, so it is reported as what it is.
-                    storage_tier = StorageTier::windows_software;
-                }
+                mpss::utils::log_and_set_error("{} Deleting it failed with error code {}, so it remains stored under "
+                                               "the name until it is deleted.",
+                                               reason, mpss::utils::to_hex(status));
+                return false;
             }
+            utils::invalidate_key_generation(name);
+            return true;
+        };
 
-            if (!meets_minimum_isolation(storage_tier, minimum))
+        StorageTier storage_tier = provider.storage_tier;
+        if (StorageTier::windows_tpm == storage_tier)
+        {
+            storage_tier = GetPlatformProviderTier();
+        }
+
+        if (provider.verify_virtual_isolation)
+        {
+            const VirtualIsolation isolation = GetVirtualIsolation(key.get());
+            if (VirtualIsolation::indeterminate == isolation)
             {
-                std::string reason = std::format(
-                    "Created key '{}' is stored in {}, which does not meet the requested minimum isolation.", name,
-                    get_storage_tier_info(storage_tier).description);
+                // The tier could not be established, so the key is removed rather than reported at a
+                // tier that was never confirmed.
+                std::string reason =
+                    std::format("Could not establish the protection of created key '{}': {}", name, mpss::get_error());
                 if (!errors.empty())
                 {
                     reason += " Stronger storage was unavailable: " + errors;
                 }
-                return discard(reason);
+                if (discard(reason))
+                {
+                    mpss::utils::log_and_set_error("{}", reason);
+                }
+                return nullptr;
             }
-
-            mpss::utils::log_trace("Key '{}' created with '{}' storage.", name,
-                                   get_storage_tier_info(storage_tier).description);
-            return std::make_unique<WindowsKeyPair>(name, algorithm, key_handle, storage_tier, generation);
+            if (VirtualIsolation::not_isolated == isolation)
+            {
+                // The key was created but is not isolated, so it is reported as what it is.
+                storage_tier = StorageTier::windows_software;
+            }
         }
 
-        if (!errors.empty())
+        if (!meets_minimum_isolation(storage_tier, minimum))
         {
-            errors += "; ";
+            // With this key gone, the next provider may still meet the minimum.
+            const std::string reason =
+                std::format("Created key '{}' is stored in {}, which does not meet the requested minimum isolation.",
+                            name, get_storage_tier_info(storage_tier).description);
+            if (!discard(reason))
+            {
+                return nullptr;
+            }
+            add_error(provider.storage_tier, reason);
+            continue;
         }
-        errors +=
-            std::string{get_storage_tier_info(provider.storage_tier).description} + ": " + mpss::utils::get_error();
 
-        // The next provider's namespace may be free, and creating there plants a duplicate that a
-        // later open could resolve to instead of this key. The create is the atomic reservation, so
-        // its answer holds where the check above the walk can already be stale.
-        if (CreateOutcome::name_taken == created.outcome)
-        {
-            mpss::utils::log_and_set_error("Key '{}' already exists.", name);
-            return nullptr;
-        }
+        mpss::utils::log_trace("Key '{}' created with '{}' storage.", name,
+                               get_storage_tier_info(storage_tier).description);
+        auto key_pair = std::make_unique<WindowsKeyPair>(name, algorithm, key.get(), storage_tier, generation);
+        key.release();
+        return key_pair;
     }
 
     mpss::utils::log_and_set_error("Failed to create key '{}': {}", name, errors);

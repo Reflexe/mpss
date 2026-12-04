@@ -349,16 +349,19 @@ std::unique_ptr<KeyPair> create_key(const KeyLocation &location, Algorithm algor
     const KeyInfo info = key->key_info();
     if (!meets_minimum_isolation(info.storage_tier, minimum))
     {
-        // Creation refuses a name that is taken, so clearing the name removes only this key. Deleting
-        // through the handle would take the name's lock, which KeyPair::Create already holds, so the
-        // handle is released and the name cleared instead.
+        // Deleting through the handle would take the name's lock, which KeyPair::Create already holds,
+        // so the handle is released and the name cleared where the key was created, including its
+        // device. Creation refuses a name that is taken, so that removes only this key.
+        BackendNameSetter::set(*key, backend->name(), name);
+        const KeyLocation created = key->location();
         key.reset();
-        if (!backend->delete_key(location))
+        if (!backend->delete_key(created))
         {
+            const std::string reason{get_error()};
             utils::log_and_set_error("Created key '{}' is stored in {}, which does not meet the requested minimum "
-                                     "isolation, and could not be deleted. It remains stored under the name until it "
-                                     "is deleted.",
-                                     name, info.storage_description);
+                                     "isolation, and could not be deleted: {} It may remain stored under the name "
+                                     "until it is deleted.",
+                                     name, info.storage_description, reason);
             return nullptr;
         }
         utils::log_and_set_error("Created key '{}' is stored in {}, which does not meet the requested minimum "
@@ -403,6 +406,8 @@ std::unique_ptr<KeyPair> open_key(const KeyLocation &location, std::span<const s
     const KeyInfo info = key->key_info();
     if (!meets_minimum_isolation(info.storage_tier, minimum))
     {
+        // Released first, so that whatever releasing reports cannot replace the reason for refusing.
+        key.reset();
         utils::log_and_set_error("Key '{}' is stored in {}, which does not meet the requested minimum isolation.", name,
                                  info.storage_description);
         return nullptr;

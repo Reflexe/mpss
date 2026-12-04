@@ -134,8 +134,8 @@ MPSS_DECOR bool is_algorithm_available(Algorithm algorithm, std::string_view bac
  * its meaning of "available".
  *
  * @param minimum The least protection a key must get; see @ref MinimumIsolation.
- * @return A vector of the @ref Algorithm values for which the default backend can create a key that
- * meets the minimum.
+ * @return The @ref Algorithm values the default backend reports available at the minimum. Empty,
+ * with @ref has_error set, when the minimum is invalid or no backend could be selected.
  */
 [[nodiscard]]
 MPSS_DECOR std::vector<Algorithm> get_available_algorithms(MinimumIsolation minimum = MinimumIsolation::software);
@@ -279,10 +279,11 @@ class MPSS_DECOR KeyPair
      * with selectable devices then requires exactly one to be reachable. A supplied ID must be
      * nonempty and supported by the backend; another device is never substituted.
      *
-     * @param minimum The least protection the key must get; see @ref MinimumIsolation. The backend
-     * creates the key only in storage that meets it. A key that does not meet it is deleted and not
-     * returned. A backend that cannot select storage by protection refuses any minimum above
-     * MinimumIsolation::software without creating a key.
+     * @param minimum The least protection the key must get; see @ref MinimumIsolation. Only a key
+     * that meets it is returned. The backend creates the key only in storage that should meet it,
+     * and a key that does not is deleted; if that deletion fails, the error says so and the key may
+     * remain stored under the name. A backend that cannot select storage by protection refuses any
+     * minimum above MinimumIsolation::software without creating a key.
      */
     [[nodiscard]]
     static std::unique_ptr<KeyPair> Create(const KeyLocation &location, Algorithm algorithm,

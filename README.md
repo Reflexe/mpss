@@ -1098,18 +1098,24 @@ For YubiKey settings, see [Key Policy Configuration](#key-policy-configuration).
 | `mixed` | Isolated by hardware that shares the main processor with the operating system | Windows VBS, Android Trusted Environment and Unknown Secure, and every `hardware` tier |
 | `hardware` | Security hardware that a compromised operating system cannot read the key from | Windows TPM, Apple Secure Enclave, Android StrongBox, YubiKey PIV |
 
-A level is stricter than `is_hardware_backed`. An Android Trusted Environment key is hardware
-backed but meets only `mixed`, because the Trusted Environment runs on the main processor. Android
-before API level 31 cannot tell StrongBox from the Trusted Environment and reports both as Unknown
-Secure, so on Android 9 to 11 no key meets `hardware`. A firmware TPM cannot be told apart from a
-discrete one, and both meet `hardware`.
+Meeting `hardware` is stricter than `is_hardware_backed`. An Android Trusted Environment key is
+hardware backed but meets only `mixed`, because the Trusted Environment runs on the main processor.
+Android before API level 31 cannot tell StrongBox from the Trusted Environment and reports both as
+Unknown Secure, so on Android 9 to 11 no key meets `hardware`. A firmware TPM runs within the main
+processor's security subsystem and protects less than a discrete TPM, but Windows cannot tell the
+two apart, so both meet `hardware`.
 
 `Open` returns a key only if its tier meets the minimum; a key that does not stays stored. `Create`
-places the key only in storage that meets the minimum. The Windows backend tries only the providers
-that can meet it, and every YubiKey key meets `hardware`. The Apple and Android backends do not yet
-select storage by protection, and refuse a minimum above `software` without creating a key. MPSS
-also checks every key it creates: one that does not meet the minimum is deleted and not returned,
-and if deleting it fails, the error says that it remains stored under the name.
+likewise returns only a key that meets the minimum. The Windows backend tries the providers that
+can meet it, strongest first, and moves on from a key that turns out not to; every YubiKey key
+meets `hardware`. The Apple and Android backends do not yet select storage by protection, and
+refuse a minimum above `software` without creating a key. MPSS deletes any created key that does
+not meet the minimum; if that fails, the error says that the key may remain stored under the name.
+
+A minimum describes where a key is stored, not where it was generated. On Windows, nothing records
+whether a key in the TPM was generated there, so a program running as the same user could place a
+key it knows under a name MPSS uses. To rely on one specific key, open it through a
+[`KeyReference`](#serializing-key-references), which checks its public key.
 
 ```cpp
 #include "mpss/mpss.h"
@@ -1121,7 +1127,7 @@ auto key = mpss::KeyPair::Create("tpm-or-better", mpss::Algorithm::ecdsa_secp256
 // Open it later with the same minimum.
 auto reopened = mpss::KeyPair::Open("tpm-or-better", mpss::MinimumIsolation::hardware);
 
-// The algorithms the default backend can create a key for at that level.
+// The algorithms the default backend reports available at that level.
 std::vector<mpss::Algorithm> algorithms = mpss::get_available_algorithms(mpss::MinimumIsolation::hardware);
 ```
 

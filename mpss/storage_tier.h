@@ -25,7 +25,7 @@ namespace mpss
  * They are names, not a rank. Compare a tier for equality; never order it. The numbers run in
  * increasing protection within a platform, which makes `tier >= windows_tpm` look right and pass a
  * test on one platform, and then accept apple_keychain and android_software as stronger than a TPM.
- * Compare against a requested protection floor with @ref meets_minimum_isolation; hardware backing
+ * Compare against a requested minimum with @ref meets_minimum_isolation; hardware backing
  * is reported separately by @ref StorageTierInfo::is_hardware_backed.
  */
 // NOLINTNEXTLINE(readability-enum-initial-value) - count is left implicit so that it follows the last tier.
@@ -77,8 +77,8 @@ struct StorageTierInfo
 {
     StorageTier tier;
     bool is_hardware_backed;
-    MinimumIsolation isolation;
     const char *description;
+    MinimumIsolation isolation;
 };
 
 /**
@@ -91,61 +91,62 @@ struct StorageTierInfo
  * establish. A tier is described even when it is not hardware backing, so a caller can tell the
  * false answers apart.
  *
- * `isolation` is the strongest @ref MinimumIsolation the tier meets, and is stricter than
- * `is_hardware_backed`. An Android Trusted Environment is hardware backed but only mixed, because
- * it runs on the main processor. Android before API level 31 cannot tell StrongBox from the Trusted
- * Environment and reports both as Unknown Secure, so it is mixed as well. A firmware TPM cannot be
- * told apart from a discrete one, and both are hardware.
+ * `isolation` is the strongest @ref MinimumIsolation the tier meets. Meeting hardware is stricter
+ * than `is_hardware_backed`: an Android Trusted Environment is hardware backed but only mixed,
+ * because it runs on the main processor. Android before API level 31 cannot tell StrongBox from the
+ * Trusted Environment and reports both as Unknown Secure, so it is mixed as well. A firmware TPM
+ * runs within the main processor's security subsystem and protects less than a discrete TPM, but
+ * Windows cannot tell the two apart, so both are hardware.
  */
 inline constexpr std::array<StorageTierInfo, 11> storage_tiers = {
     StorageTierInfo{.tier = StorageTier::unknown,
                     .is_hardware_backed = false,
-                    .isolation = MinimumIsolation::software,
-                    .description = "Unknown"},
+                    .description = "Unknown",
+                    .isolation = MinimumIsolation::software},
 
     StorageTierInfo{.tier = StorageTier::windows_software,
                     .is_hardware_backed = false,
-                    .isolation = MinimumIsolation::software,
-                    .description = "Software Protection"},
+                    .description = "Software Protection",
+                    .isolation = MinimumIsolation::software},
     StorageTierInfo{.tier = StorageTier::windows_vbs,
                     .is_hardware_backed = false,
-                    .isolation = MinimumIsolation::mixed,
-                    .description = "Virtualization Based Security"},
+                    .description = "Virtualization Based Security",
+                    .isolation = MinimumIsolation::mixed},
     StorageTierInfo{.tier = StorageTier::windows_tpm,
                     .is_hardware_backed = true,
-                    .isolation = MinimumIsolation::hardware,
-                    .description = "TPM Protection"},
+                    .description = "TPM Protection",
+                    .isolation = MinimumIsolation::hardware},
 
     StorageTierInfo{.tier = StorageTier::apple_keychain,
                     .is_hardware_backed = false,
-                    .isolation = MinimumIsolation::software,
-                    .description = "Keychain"},
+                    .description = "Keychain",
+                    .isolation = MinimumIsolation::software},
     StorageTierInfo{.tier = StorageTier::apple_secure_enclave,
                     .is_hardware_backed = true,
-                    .isolation = MinimumIsolation::hardware,
-                    .description = "Secure Enclave"},
+                    .description = "Secure Enclave",
+                    .isolation = MinimumIsolation::hardware},
 
     StorageTierInfo{.tier = StorageTier::android_software,
                     .is_hardware_backed = false,
-                    .isolation = MinimumIsolation::software,
-                    .description = "Software"},
+                    .description = "Software",
+                    .isolation = MinimumIsolation::software},
     StorageTierInfo{.tier = StorageTier::android_unknown_secure,
                     .is_hardware_backed = true,
-                    .isolation = MinimumIsolation::mixed,
-                    .description = "Unknown Secure"},
+                    .description = "Unknown Secure",
+                    .isolation = MinimumIsolation::mixed},
     StorageTierInfo{.tier = StorageTier::android_trusted_environment,
                     .is_hardware_backed = true,
-                    .isolation = MinimumIsolation::mixed,
-                    .description = "Trusted Environment"},
+                    .description = "Trusted Environment",
+                    .isolation = MinimumIsolation::mixed},
     StorageTierInfo{.tier = StorageTier::android_strongbox,
                     .is_hardware_backed = true,
-                    .isolation = MinimumIsolation::hardware,
-                    .description = "StrongBox"},
+                    .description = "StrongBox",
+                    .isolation = MinimumIsolation::hardware},
 
     StorageTierInfo{.tier = StorageTier::yubikey_piv,
                     .is_hardware_backed = true,
-                    .isolation = MinimumIsolation::hardware,
-                    .description = "YubiKey PIV"},
+                    .description = "YubiKey PIV",
+                    .isolation = MinimumIsolation::hardware},
 };
 
 /**
@@ -169,8 +170,8 @@ constexpr StorageTierInfo get_storage_tier_info(StorageTier tier) noexcept
     // turn the answer for an unknown tier into hardware backing.
     return StorageTierInfo{.tier = StorageTier::unknown,
                            .is_hardware_backed = false,
-                           .isolation = MinimumIsolation::software,
-                           .description = "Unknown"};
+                           .description = "Unknown",
+                           .isolation = MinimumIsolation::software};
 }
 
 /**
