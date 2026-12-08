@@ -443,12 +443,6 @@ std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, 
         return nullptr;
     }
 
-    if (MinimumIsolation::software != minimum)
-    {
-        mpss::utils::log_and_set_error("Android backend cannot select storage for the requested minimum isolation.");
-        return nullptr;
-    }
-
     if (name.empty())
     {
         mpss::utils::log_and_set_error("Key name cannot be empty.");
@@ -464,6 +458,15 @@ std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, 
     if (KeyPolicy::none != policy)
     {
         mpss::utils::log_and_set_error("Android backend does not support the requested key policy.");
+        return nullptr;
+    }
+
+    // Only StrongBox meets the hardware minimum, and Android creates only P-256 keys there.
+    const bool strongbox_only = MinimumIsolation::hardware == minimum;
+    if (strongbox_only && ecdsa_secp256r1_sha256 != algorithm)
+    {
+        mpss::utils::log_and_set_error("Android meets the hardware minimum only with StrongBox, where it creates only "
+                                       "ecdsa_secp256r1_sha256 keys.");
         return nullptr;
     }
 
@@ -563,7 +566,8 @@ std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, 
         return nullptr;
     }
 
-    jni_object result(env, env->CallStaticObjectMethod(key_management, method, key_name.get(), algorithm_value.get()));
+    jni_object result(env, env->CallStaticObjectMethod(key_management, method, key_name.get(), algorithm_value.get(),
+                                                       static_cast<jboolean>(strongbox_only ? JNI_TRUE : JNI_FALSE)));
     if (utils::check_and_clear_exception(env, "calling KeyManagement.CreateKey"))
     {
         return nullptr;

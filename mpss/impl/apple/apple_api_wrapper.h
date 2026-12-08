@@ -16,7 +16,8 @@ extern "C"
     // established, 1 for software, 2 for the Secure Enclave. Read from the key, not from what
     // creation asked for.
     std::int32_t MPSS_OpenExistingKey(const char *keyName, int *bitSize, std::uint64_t *generation, int *keyLocation);
-    bool MPSS_CreateKey(const char *keyName, int bitSize, std::uint64_t *generation, int *keyLocation);
+    bool MPSS_CreateKey(const char *keyName, int bitSize, bool secureEnclaveOnly, std::uint64_t *generation,
+                        int *keyLocation);
     // The generation is the one the handle recorded when it opened. These refuse rather than
     // resolving the name again, so a handle cannot reach a key created later under that name.
     bool MPSS_SignHash(const char *keyName, int signatureType, std::uint64_t generation, const std::uint8_t *hash,

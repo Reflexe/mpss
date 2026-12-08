@@ -430,19 +430,19 @@ int32_t MPSS_KeychainKeyExists(const char *keyName) {
 
 // Asks the key store to generate this key inside the Secure Enclave. Returns NULL when it declines,
 // which is an ordinary outcome rather than a failure: the enclave holds only what it holds, and a
-// host that cannot reach it at all answers the same way. The caller falls through to software.
+// host that cannot reach it at all answers the same way. The caller then falls through to software,
+// unless it requires the enclave, in which case it reports declineReason.
 //
 // Enclave keys carry a SecAccessControl; the macOS software path uses the legacy SecAccess, so the
 // two attribute dictionaries are built separately rather than sharing one.
-static SecKeyRef CreateKeyInSecureEnclave(NSString *keyLabel, int keyBitSize) {
+static SecKeyRef CreateKeyInSecureEnclave(NSString *keyLabel, int keyBitSize, NSString **declineReason) {
   CFErrorRef accessError = NULL;
   SecAccessControlRef access =
       SecAccessControlCreateWithFlags(kCFAllocatorDefault, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
                                       kSecAccessControlPrivateKeyUsage, &accessError);
   if (NULL == access) {
-    if (NULL != accessError) {
-      CFRelease(accessError);
-    }
+    NSError *err = CFBridgingRelease(accessError);
+    *declineReason = [err description];
     return NULL;
   }
 
@@ -465,6 +465,7 @@ static SecKeyRef CreateKeyInSecureEnclave(NSString *keyLabel, int keyBitSize) {
   if (NULL == keyRef) {
     NSError *err = CFBridgingRelease(error);
     mpss_log_trace([[NSString stringWithFormat:@"Secure Enclave declined this key: %@", err] UTF8String]);
+    *declineReason = [err description];
     return NULL;
   }
   return keyRef;
@@ -518,7 +519,7 @@ static SecKeyRef CreateKeyInSoftware(NSString *keyLabel, int keyBitSize) {
   return keyRef;
 }
 
-bool MPSS_CreateKey(const char *keyName, int bitSize, uint64_t *generation, int *keyLocation) {
+bool MPSS_CreateKey(const char *keyName, int bitSize, bool secureEnclaveOnly, uint64_t *generation, int *keyLocation) {
   ClearThreadLocalError();
   if (NULL != keyLocation) {
     *keyLocation = MPSS_APPLE_KEY_LOCATION_INDETERMINATE;
@@ -557,10 +558,16 @@ bool MPSS_CreateKey(const char *keyName, int bitSize, uint64_t *generation, int 
     mpss_log_debug([[NSString stringWithFormat:@"Creating key with bit size %d", keyBitSize] UTF8String]);
 
     // The enclave is asked for every key and answers for itself. Which algorithms it accepts is not
-    // something this code decides or records: a refusal falls through to software, and what the key
-    // turns out to be is read back from the key afterwards.
-    SecKeyRef keyRef = CreateKeyInSecureEnclave(keyLabel, keyBitSize);
+    // something this code decides or records: a refusal falls through to software unless the caller
+    // requires the enclave, and what the key turns out to be is read back from the key afterwards.
+    NSString *declineReason = nil;
+    SecKeyRef keyRef = CreateKeyInSecureEnclave(keyLabel, keyBitSize, &declineReason);
     if (NULL == keyRef) {
+      if (secureEnclaveOnly) {
+        SetThreadLocalError(
+            [NSString stringWithFormat:@"The Secure Enclave did not create key '%s': %@", keyName, declineReason]);
+        return false;
+      }
       keyRef = CreateKeyInSoftware(keyLabel, keyBitSize);
     }
 

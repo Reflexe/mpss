@@ -140,13 +140,16 @@ terminal.
 
 **A P-256 create does not fall back.** Where an enclave is reported, it is the only place MPSS will
 put that key: if the enclave declines, creation fails rather than quietly returning a software key.
-Only the Security framework path falls back, and it reports `apple_keychain` when it does.
+Only the Security framework path falls back, and it reports `apple_keychain` when it does. At a
+[minimum isolation](#minimum-isolation) above `software`, it does not fall back either.
 
 Observed:
 
 | | P-256 | P-384 | P-521 |
 |---|---|---|---|
 | iPhone | Secure Enclave | Secure Enclave | Keychain |
+| Mac, application with a provisioning profile | Secure Enclave | Secure Enclave | Keychain |
+| Mac, command-line tool | Secure Enclave | Keychain | Keychain |
 | Simulator | Keychain | Keychain | Keychain |
 
 Apple documents the enclave as working with P-256 only, so P-384 rests on behavior that is not
@@ -1106,11 +1109,19 @@ processor's security subsystem and protects less than a discrete TPM, but Window
 two apart, so both meet `hardware`.
 
 `Open` returns a key only if its tier meets the minimum; a key that does not stays stored. `Create`
-likewise returns only a key that meets the minimum. The Windows backend tries the providers that
-can meet it, strongest first, and moves on from a key that turns out not to; every YubiKey key
-meets `hardware`. The Apple and Android backends do not yet select storage by protection, and
-refuse a minimum above `software` without creating a key. MPSS deletes any created key that does
-not meet the minimum; if that fails, the error says that the key may remain stored under the name.
+likewise returns only a key that meets the minimum:
+
+- **Windows** tries the providers that can meet it, strongest first, and moves on from a key that
+  turns out not to.
+- **Apple** has nothing between the Secure Enclave and the Keychain, so above `software` it uses
+  only the Secure Enclave. Which algorithms that allows depends on the device; see
+  [Apple: which store answers](#apple-which-store-answers).
+- **Android** meets `hardware` only with StrongBox, where Android creates only P-256 keys. For
+  `mixed` it creates the key as usual and deletes it if the key store put it in software.
+- **YubiKey** keys always meet `hardware`.
+
+MPSS deletes any created key that does not meet the minimum; if that fails, the error says that the
+key may remain stored under the name.
 
 A minimum describes where a key is stored, not where it was generated. On Windows, nothing records
 whether a key in the TPM was generated there, so a program running as the same user could place a
@@ -1121,11 +1132,11 @@ key it knows under a name MPSS uses. To rely on one specific key, open it throug
 #include "mpss/mpss.h"
 
 // Fail rather than accept a key that a compromised operating system could read.
-auto key = mpss::KeyPair::Create("tpm-or-better", mpss::Algorithm::ecdsa_secp256r1_sha256,
+auto key = mpss::KeyPair::Create("hardware-only", mpss::Algorithm::ecdsa_secp256r1_sha256,
     mpss::KeyPolicy::none, mpss::MinimumIsolation::hardware);
 
 // Open it later with the same minimum.
-auto reopened = mpss::KeyPair::Open("tpm-or-better", mpss::MinimumIsolation::hardware);
+auto reopened = mpss::KeyPair::Open("hardware-only", mpss::MinimumIsolation::hardware);
 
 // The algorithms the default backend reports available at that level.
 std::vector<mpss::Algorithm> algorithms = mpss::get_available_algorithms(mpss::MinimumIsolation::hardware);
@@ -1145,8 +1156,8 @@ The library supports the following ECDSA algorithms:
 | `ecdsa_secp521r1_sha512` | 521 bits | 256 bits | SHA-512 | ✗ No |
 
 **Note**: The YubiKey backend does not support P-521 (secp521r1). Use an OS-native backend for
-P-521 where available, but do not assume it will be hardware-backed. Android StrongBox is used only
-for P-256, Windows TPM algorithm support varies by device, and the Apple Secure Enclave takes P-256
+P-521 where available, but do not assume it will be hardware-backed. Android creates only P-256 keys
+in StrongBox, Windows TPM algorithm support varies by device, and the Apple Secure Enclave takes P-256
 and, on platforms that allow it, P-384; it refuses P-521. Read `key_info()` rather than inferring
 protection from the algorithm.
 

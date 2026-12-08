@@ -189,12 +189,6 @@ std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, 
                                     MinimumIsolation minimum)
 {
     mpss::utils::clear_error();
-    if (MinimumIsolation::software != minimum)
-    {
-        mpss::utils::log_and_set_error("Apple backend cannot select storage for the requested minimum isolation.");
-        return nullptr;
-    }
-
     const std::string key_name{name};
     if (key_name.empty())
     {
@@ -222,6 +216,15 @@ std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, 
     {
         mpss::utils::log_and_set_error(
             "Apple Secure Enclave user presence requires ecdsa_secp256r1_sha256 and an available Secure Enclave.");
+        return nullptr;
+    }
+
+    // Apple has nothing between the Secure Enclave and the Keychain, so only the enclave meets a
+    // minimum above software.
+    const bool secure_enclave_only = MinimumIsolation::software != minimum;
+    if (secure_enclave_only && !secure_enclave_supported)
+    {
+        mpss::utils::log_and_set_error("No Secure Enclave is available to meet the requested minimum isolation.");
         return nullptr;
     }
 
@@ -256,7 +259,8 @@ std::unique_ptr<KeyPair> create_key(std::string_view name, Algorithm algorithm, 
     mpss::utils::log_trace("Creating key '{}' in Keychain.", key_name);
     std::uint64_t create_generation = 0;
     int key_location = 0;
-    if (MPSS_CreateKey(key_name.c_str(), static_cast<int>(algorithm), &create_generation, &key_location))
+    if (MPSS_CreateKey(key_name.c_str(), static_cast<int>(algorithm), secure_enclave_only, &create_generation,
+                       &key_location))
     {
         const StorageTier created_tier = tier_from_key_location(key_location);
         mpss::utils::log_trace("Key '{}' created in {}.", key_name, get_storage_tier_info(created_tier).description);

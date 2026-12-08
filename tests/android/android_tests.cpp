@@ -329,7 +329,7 @@ std::optional<std::int64_t> java_create_key(std::string_view key_name, mpss::Alg
     }
 
     jmethodID method = env->GetStaticMethodID(key_management, "CreateKey",
-                                              "(Ljava/lang/String;Lcom/microsoft/mpss/Algorithm;)Ljava/lang/Long;");
+                                              "(Ljava/lang/String;Lcom/microsoft/mpss/Algorithm;Z)Ljava/lang/Long;");
     if (mpss::impl::os::utils::check_and_clear_exception(env, "resolving KeyManagement.CreateKey"))
     {
         return std::nullopt;
@@ -399,8 +399,8 @@ std::optional<std::int64_t> java_create_key(std::string_view key_name, mpss::Alg
         return std::nullopt;
     }
 
-    jni_object result(env,
-                      env->CallStaticObjectMethod(key_management, method, java_key_name.get(), algorithm_value.get()));
+    jni_object result(env, env->CallStaticObjectMethod(key_management, method, java_key_name.get(),
+                                                       algorithm_value.get(), static_cast<jboolean>(JNI_FALSE)));
     if (mpss::impl::os::utils::check_and_clear_exception(env, "calling KeyManagement.CreateKey"))
     {
         return std::nullopt;

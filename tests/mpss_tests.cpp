@@ -254,8 +254,9 @@ void ReopenReportsTheSameProtection(Algorithm algorithm, std::string_view suffix
 }
 
 // A key is opened at a minimum exactly when its storage tier meets it, and a key created at a
-// minimum meets it or is not left behind. Which tier a key lands in depends on the machine, so the
-// expectations follow from the tier the key reports, and this holds on every backend.
+// minimum meets it or is not left behind. Create succeeds at any minimum that a key created without
+// one meets. Which tier a key lands in depends on the machine, so the expectations follow from the
+// tier the key reports, and this holds on every backend.
 void MinimumIsolationIsEnforced(Algorithm algorithm, std::string_view suffix)
 {
     if (!mpss::is_algorithm_available(algorithm))
@@ -294,6 +295,8 @@ void MinimumIsolationIsEnforced(Algorithm algorithm, std::string_view suffix)
             mpss::KeyPair::Create(key_name, algorithm, mpss::KeyPolicy::none, minimum);
         if (nullptr == created)
         {
+            EXPECT_FALSE(mpss::meets_minimum_isolation(tier, minimum))
+                << "minimum " << static_cast<int>(minimum) << ": " << mpss::get_error();
             EXPECT_TRUE(mpss::has_error());
 
             // A clean negative: the name is established to be free, not merely unreadable.

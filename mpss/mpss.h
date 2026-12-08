@@ -100,8 +100,7 @@ MPSS_DECOR void clear_error() noexcept;
  * does not become permanent.
  *
  * @param algorithm The signature algorithm to check.
- * @param minimum The least protection a key must get; see @ref MinimumIsolation. A backend that
- * cannot select storage by protection is available only at MinimumIsolation::software.
+ * @param minimum The least protection a key must get; see @ref MinimumIsolation.
  * @return true if the algorithm is available, false otherwise. @ref has_error is set only when the
  * query could not be dispatched at all, that is, when the algorithm or minimum is invalid or no
  * backend could be selected. Once a backend answers, the answer is reported without an error, so a
@@ -282,8 +281,7 @@ class MPSS_DECOR KeyPair
      * @param minimum The least protection the key must get; see @ref MinimumIsolation. Only a key
      * that meets it is returned. The backend creates the key only in storage that should meet it,
      * and a key that does not is deleted; if that deletion fails, the error says so and the key may
-     * remain stored under the name. A backend that cannot select storage by protection refuses any
-     * minimum above MinimumIsolation::software without creating a key.
+     * remain stored under the name.
      */
     [[nodiscard]]
     static std::unique_ptr<KeyPair> Create(const KeyLocation &location, Algorithm algorithm,

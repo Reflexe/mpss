@@ -50,7 +50,7 @@ public class KeyManagement {
     private static final ThreadLocal<String> _lastError = ThreadLocal.withInitial(() -> "");
     private static final Object _keyLock = new Object();
 
-    private static KeyPair CreateKey(String keyName, Algorithm algorithm, Boolean useStrongbox)
+    private static KeyPair GenerateKeyPair(String keyName, Algorithm algorithm, boolean useStrongbox)
             throws NoSuchAlgorithmException, NoSuchProviderException, InvalidAlgorithmParameterException, InvalidKeySpecException {
         if (null == keyName) {
             throw new IllegalArgumentException("keyName is null.");
@@ -249,11 +249,12 @@ public class KeyManagement {
      * Tries to create first in StrongBox when supported, then falls back to AndroidKeyStore.
      * @param keyName Name of the key to create.
      * @param algorithm Algorithm for the key.
+     * @param strongBoxOnly Whether to create the key only in StrongBox, without the fallback.
      * @return The generation the hold was taken on, or null if the key could not be created. The
      *         handle keeps it and presents it with every operation it makes, the release that gives
      *         the hold back included.
      */
-    public static Long CreateKey(String keyName, Algorithm algorithm) {
+    public static Long CreateKey(String keyName, Algorithm algorithm, boolean strongBoxOnly) {
         ClearError();
         synchronized (_keyLock) {
             try {
@@ -291,15 +292,29 @@ public class KeyManagement {
                 KeyPair kp = null;
                 boolean useStrongbox = false;
 
-                // Only P-256 is supported in StrongBox.
+                // Android refuses StrongBox EC keys other than P-256, whatever the hardware holds.
                 if (algorithm == Algorithm.secp256r1) {
                     useStrongbox = true;
                 }
 
+                if (strongBoxOnly && !useStrongbox) {
+                    String msg = "Android creates only secp256r1 keys in StrongBox.";
+                    Log.e("MPSS", msg);
+                    SetError(msg);
+                    return null;
+                }
+
                 try {
-                    kp = CreateKey(keyName, algorithm, useStrongbox);
+                    kp = GenerateKeyPair(keyName, algorithm, useStrongbox);
                 } catch (StrongBoxUnavailableException ex) {
                     Log.i("MPSS", "StrongBox is not available.");
+                }
+
+                if (strongBoxOnly && null == kp) {
+                    String msg = "StrongBox could not create key: " + keyName;
+                    Log.e("MPSS", msg);
+                    SetError(msg);
+                    return null;
                 }
 
                 if (!useStrongbox && null == kp) {
@@ -312,7 +327,7 @@ public class KeyManagement {
 
                 // Try again without StrongBox.
                 if (null == kp) {
-                    kp = CreateKey(keyName, algorithm, /* useStrongBox */ false);
+                    kp = GenerateKeyPair(keyName, algorithm, /* useStrongBox */ false);
                 }
 
                 if (null == kp) {
