@@ -3,7 +3,7 @@
   "version": "3.0.0",
   "description": "A multi-platform C++ library for hardware-backed digital signature key storage and signing.",
   "license": "MIT",
-  "builtin-baseline": "a35a4bc4b5beb29c20cd8653f7d2248010de1223",
+  "builtin-baseline": "828c4e248a7f60233c957a81b24559d30b2235dc",
   "features": {
     "openssl": {
       "description": "Build the OpenSSL provider, including key-reference serialization.",

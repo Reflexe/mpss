@@ -12,6 +12,7 @@
   - A `{}` argument where a backend name used to be selects a different function. `KeyPair::Open(name, {})` and `is_algorithm_available(algorithm, {})` now use the default minimum, and `KeyPair::Create(name, algorithm, {}, {})` now creates a key in the default backend. All three used to name an empty backend and fail.
   - `StorageTierInfo` has a fourth member, `isolation`, after `description`. Code that initializes it with three values still compiles; a structured binding of its members needs a fourth name.
   - On Android, `mpss.jar` must come from the same release as the native library, which calls a Java method whose signature changed.
+- The vcpkg baseline selects OpenSSL 3.5, a long-term support release, since 3.6 has reached end of life, and zlib 1.4, which YubiKey builds use.
 
 ## Version 2.1.1
 
