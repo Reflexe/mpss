@@ -866,14 +866,14 @@ Without the vcpkg toolchain, OpenSSL must already be discoverable by `find_packa
 using namespace mpss;
 
 // Check if an algorithm is supported.
-if (!is_algorithm_available(Algorithm::ecdsa_secp256r1_sha256)) {
+if (!is_algorithm_available(Algorithm::ecdsa_secp384r1_sha384)) {
     // Handle unavailable algorithm.
     // ...
     return;
 }
 
 // Create a new key pair. Names must be 1-64 printable ASCII characters.
-auto key_pair = KeyPair::Create("my-key", Algorithm::ecdsa_secp256r1_sha256);
+auto key_pair = KeyPair::Create("my-key", Algorithm::ecdsa_secp384r1_sha384);
 if (!key_pair) {
     std::string error = get_error();
     // Handle key creation failure.
@@ -1081,7 +1081,7 @@ auto key = mpss::KeyPair::Create("user-present-key", mpss::Algorithm::ecdsa_secp
     mpss::KeyPolicy::apple_secure_enclave_user_presence);
 
 // Fields combine with '|'; unset fields fall back to environment variables and defaults.
-auto yk_key = mpss::KeyPair::Create("my-yubikey-key", mpss::Algorithm::ecdsa_secp256r1_sha256, "yubikey",
+auto yk_key = mpss::KeyPair::Create("my-yubikey-key", mpss::Algorithm::ecdsa_secp384r1_sha384, "yubikey",
     mpss::KeyPolicy::yubikey_pin_once | mpss::KeyPolicy::yubikey_touch_cached);
 ```
 
@@ -1132,7 +1132,7 @@ key it knows under a name MPSS uses. To rely on one specific key, open it throug
 #include "mpss/mpss.h"
 
 // Fail rather than accept a key that a compromised operating system could read.
-auto key = mpss::KeyPair::Create("hardware-only", mpss::Algorithm::ecdsa_secp256r1_sha256,
+auto key = mpss::KeyPair::Create("hardware-only", mpss::Algorithm::ecdsa_secp384r1_sha384,
     mpss::KeyPolicy::none, mpss::MinimumIsolation::hardware);
 
 // Open it later with the same minimum.
@@ -1151,7 +1151,7 @@ The library supports the following ECDSA algorithms:
 
 | Algorithm | Key Size | Security Level | Hash Algorithm | YubiKey PIV Support |
 |-----------|----------|----------------|----------------|---------------------|
-| `ecdsa_secp256r1_sha256` | 256 bits | 128 bits | SHA-256 | ✓ Yes |
+| `ecdsa_secp256r1_sha256` (deprecated) | 256 bits | 128 bits | SHA-256 | ✓ Yes |
 | `ecdsa_secp384r1_sha384` | 384 bits | 192 bits | SHA-384 | ✓ Yes |
 | `ecdsa_secp521r1_sha512` | 521 bits | 256 bits | SHA-512 | ✗ No |
 
@@ -1161,13 +1161,18 @@ in StrongBox, Windows TPM algorithm support varies by device, and the Apple Secu
 and, on platforms that allow it, P-384; it refuses P-521. Read `key_info()` rather than inferring
 protection from the algorithm.
 
+**`ecdsa_secp256r1_sha256` is deprecated** and will be removed in a future release. Creating or
+opening such a key logs a warning. Where P-256 is the only algorithm the hardware holds, as with
+Android StrongBox, Apple user presence, and some TPMs, its removal will leave no key that meets
+`MinimumIsolation::hardware`.
+
 ### Standalone Verification
 
 You can also verify signatures without a key pair object using the standalone `verify` function:
 
 ```cpp
 // Verify a signature with a public key.
-bool is_valid = mpss::verify(hash, public_key, Algorithm::ecdsa_secp256r1_sha256, signature);
+bool is_valid = mpss::verify(hash, public_key, Algorithm::ecdsa_secp384r1_sha384, signature);
 ```
 
 ### Error Handling
@@ -1461,7 +1466,7 @@ Use `get_available_devices("yubikey")` to list reachable serials.
 
 ```cpp
 mpss::KeyLocation target{"yubikey", "my-key", "35489220"};
-auto key = mpss::KeyPair::Create(target, mpss::Algorithm::ecdsa_secp256r1_sha256);
+auto key = mpss::KeyPair::Create(target, mpss::Algorithm::ecdsa_secp384r1_sha384);
 if (!key) {
     // Report mpss::get_error().
     return;
@@ -1632,7 +1637,7 @@ EVP_PKEY_keygen_init(ctx);
 
 // Set the MPSS key parameters
 char my_key_name[] = "my-openssl-key";
-char algorithm[] = "ecdsa_secp256r1_sha256";
+char algorithm[] = "ecdsa_secp384r1_sha384";
 OSSL_PARAM params[] = {
     OSSL_PARAM_construct_utf8_string("mpss_key_name", my_key_name, 0),
     OSSL_PARAM_construct_utf8_string("mpss_algorithm", algorithm, 0),
@@ -1751,7 +1756,7 @@ X509_free(cert);
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `mpss_key_name` | UTF-8 string | Yes | A persistent name, unique within the selected backend, containing 1-64 printable ASCII characters. The YubiKey backend reserves `"(available)"`. |
-| `mpss_algorithm` | UTF-8 string | Yes | Algorithm suite, e.g., `"ecdsa_secp256r1_sha256"` |
+| `mpss_algorithm` | UTF-8 string | Yes | Algorithm suite, e.g., `"ecdsa_secp384r1_sha384"` |
 | `mpss_backend` | UTF-8 string | No | Backend name; defaults to the selected backend. List names with `mpss_get_available_backends()` |
 | `mpss_device_id` | UTF-8 string | No | Exact backend-specific device ID. For YubiKey, a decimal serial. An empty string requests automatic selection without the environment default; omission uses the default serial |
 | `mpss_key_policy` | uint64 | No | `MPSS_KEY_POLICY_*` fields from `api.h`; defaults to `NONE`. The backend must enforce the requested policy |

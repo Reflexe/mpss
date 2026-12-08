@@ -16,6 +16,7 @@
 #include <cstring>
 #include <mutex>
 #include <random>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 
@@ -38,6 +39,23 @@ std::string random_string(std::size_t length)
     std::string result(length, '\0');
     std::ranges::generate(result, [&] { return chars[dist(rng)]; });
     return result;
+}
+
+// Set while the availability probe creates its scratch key, which is not a use of the algorithm.
+thread_local bool probing_availability = false;
+
+bool is_deprecated(mpss::Algorithm algorithm)
+{
+    return mpss::Algorithm::ecdsa_secp256r1_sha256 == algorithm;
+}
+
+void warn_if_deprecated(std::string_view name, mpss::Algorithm algorithm)
+{
+    if (is_deprecated(algorithm))
+    {
+        mpss::utils::log_warning("Key '{}' uses {}, which is deprecated and will be removed in a future release.", name,
+                                 mpss::get_algorithm_info(algorithm).type_str);
+    }
 }
 
 } // namespace
@@ -371,6 +389,10 @@ std::unique_ptr<KeyPair> create_key(const KeyLocation &location, Algorithm algor
     }
 
     utils::log_trace("Key '{}' created on backend '{}'.", name, backend->name());
+    if (!probing_availability)
+    {
+        warn_if_deprecated(name, algorithm);
+    }
     BackendNameSetter::set(*key, backend->name(), std::move(recorded_name));
     return key;
 }
@@ -414,6 +436,7 @@ std::unique_ptr<KeyPair> open_key(const KeyLocation &location, std::span<const s
     }
 
     utils::log_trace("Key '{}' opened on backend '{}'.", name, backend->name());
+    warn_if_deprecated(name, key->algorithm());
     BackendNameSetter::set(*key, backend->name(), std::move(recorded_name));
     return key;
 }
@@ -530,6 +553,8 @@ bool Backend::is_algorithm_available(Algorithm algorithm, MinimumIsolation minim
 
     // Goes through the public entry point so that the probe holds the same lifecycle lock as any
     // other creation, which is what the backends assume.
+    probing_availability = true;
+    SCOPE_GUARD({ probing_availability = false; });
     std::unique_ptr<KeyPair> key =
         KeyPair::Create(KeyLocation{.backend_name = name(), .name = random_key, .device_id = std::nullopt}, algorithm,
                         KeyPolicy::none, minimum);

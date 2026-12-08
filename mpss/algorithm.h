@@ -16,6 +16,7 @@ namespace mpss
 enum class MPSS_DECOR Algorithm : int
 {
     unsupported = 0,
+    /** Deprecated; will be removed in a future release. */
     ecdsa_secp256r1_sha256 = 1,
     ecdsa_secp384r1_sha384 = 2,
     ecdsa_secp521r1_sha512 = 3

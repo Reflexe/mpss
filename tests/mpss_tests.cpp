@@ -708,6 +708,45 @@ TEST_F(MPSS, MinimumIsolationIsEnforced521)
     MinimumIsolationIsEnforced(ecdsa_secp521r1_sha512, "521");
 }
 
+// Creating or opening a key of a deprecated algorithm logs a warning; probing availability does not.
+TEST_F(MPSS, DeprecatedAlgorithmLogsWarning)
+{
+    if (!mpss::is_algorithm_available(ecdsa_secp256r1_sha256))
+    {
+        GTEST_SKIP() << "Algorithm not supported by current backend";
+    }
+
+    std::size_t deprecation_warnings = 0;
+    std::array<mpss::log_handler_t, mpss::log_level_count> log_handlers{};
+    log_handlers[static_cast<std::size_t>(mpss::LogLevel::warning)] = [&](const std::string &message) {
+        if (std::string::npos != message.find("deprecated"))
+        {
+            ++deprecation_warnings;
+        }
+    };
+    const std::shared_ptr<mpss::Logger> previous = mpss::GetLogger();
+    mpss::GetOrSetLogger(mpss::Logger::Create(std::move(log_handlers), {}, {}));
+    SCOPE_GUARD(mpss::GetOrSetLogger(previous));
+
+    const std::string key_name = test_key_name("test_deprecated_256");
+    MPSS::DeleteKey(key_name);
+    SCOPE_GUARD(MPSS::DeleteKey(key_name));
+
+    std::string backend_name;
+    {
+        const std::unique_ptr<mpss::KeyPair> created = MPSS::CreateKey(key_name, ecdsa_secp256r1_sha256);
+        ASSERT_NE(nullptr, created);
+        backend_name = created->backend_name();
+    }
+    EXPECT_EQ(1, deprecation_warnings);
+
+    EXPECT_NE(nullptr, mpss::KeyPair::Open(key_name));
+    EXPECT_EQ(2, deprecation_warnings);
+
+    EXPECT_TRUE(mpss::is_algorithm_available(ecdsa_secp256r1_sha256, backend_name));
+    EXPECT_EQ(2, deprecation_warnings);
+}
+
 TEST_F(MPSS, ReleaseDoesNotDisturbAnotherHandle256)
 {
     ReleaseDoesNotDisturbAnotherHandle(ecdsa_secp256r1_sha256, "256", 32);
