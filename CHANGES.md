@@ -13,6 +13,7 @@
   - `StorageTierInfo` has a fourth member, `isolation`, after `description`. Code that initializes it with three values still compiles; a structured binding of its members needs a fourth name.
   - On Android, `mpss.jar` must come from the same release as the native library, which calls a Java method whose signature changed.
 - The vcpkg baseline selects OpenSSL 3.5, a long-term support release, since 3.6 has reached end of life, and zlib 1.4, which YubiKey builds use.
+- The Android presets use NDK 30 and compile the Java sources against SDK platform 37.0; `cmake -P scripts/bootstrap_android_sdk.cmake` installs them. `MPSS_ANDROID_COMPILE_API` takes the platform version as the SDK names it, such as `36` or `37.0`.
 
 ## Version 2.1.1
 

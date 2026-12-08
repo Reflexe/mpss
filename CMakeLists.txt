@@ -229,16 +229,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Android")
         message(FATAL_ERROR "A shared mpss-openssl library requires a shared mpss core library on Android.")
     endif()
 
-    set(MPSS_ANDROID_COMPILE_API "36" CACHE STRING
-        "Android API level used to compile the MPSS Java sources.")
-    if(NOT MPSS_ANDROID_COMPILE_API MATCHES "^[0-9]+$"
+    # The SDK names platforms by version: android-36, then android-37.0 from API level 37.
+    set(MPSS_ANDROID_COMPILE_API "37.0" CACHE STRING
+        "Android SDK platform version used to compile the MPSS Java sources, such as 36 or 37.0.")
+    if(NOT MPSS_ANDROID_COMPILE_API MATCHES "^[0-9]+(\\.[0-9]+)?$"
         OR MPSS_ANDROID_COMPILE_API VERSION_LESS mpss_ANDROID_MIN_API)
         message(FATAL_ERROR
-            "MPSS_ANDROID_COMPILE_API must be a numeric API level greater "
-            "than or equal to the Android minimum API level.")
+            "MPSS_ANDROID_COMPILE_API must be an Android SDK platform version, such as 36 or 37.0, "
+            "not below the Android minimum API level.")
     endif()
+    string(REGEX MATCH "^[0-9]+" mpss_ANDROID_COMPILE_API_LEVEL "${MPSS_ANDROID_COMPILE_API}")
 
-    set(MPSS_ANDROID_BUILD_TOOLS_VERSION "${MPSS_ANDROID_COMPILE_API}.0.0"
+    set(MPSS_ANDROID_BUILD_TOOLS_VERSION "${mpss_ANDROID_COMPILE_API_LEVEL}.0.0"
         CACHE STRING "Android SDK Build Tools version used by the test host.")
     if(NOT MPSS_ANDROID_BUILD_TOOLS_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
         message(FATAL_ERROR

@@ -14,11 +14,14 @@ def defaultTestDirectory = file("${rootDir}/../../out/build/android-gradle")
 def mpssTestDirectory = providers.gradleProperty("mpssTestDir")
     .map { file(it) }
     .getOrElse(defaultTestDirectory)
+// An SDK platform version, such as 36 or 37.0.
 def mpssCompileApi = providers.gradleProperty("mpssCompileApi")
-    .map { it.toInteger() }
-    .getOrElse(36)
+    .getOrElse("37.0")
+    .tokenize(".")
+    .collect { it.toInteger() }
+def mpssCompileApiLevel = mpssCompileApi[0]
 def mpssBuildToolsVersion = providers.gradleProperty("mpssBuildToolsVersion")
-    .getOrElse("${mpssCompileApi}.0.0")
+    .getOrElse("${mpssCompileApiLevel}.0.0")
 def mpssMinApi = providers.gradleProperty("mpssMinApi")
     .map { it.toInteger() }
     .getOrElse(28)
@@ -29,14 +32,19 @@ layout.buildDirectory.set(file("${mpssTestDirectory}/gradle-build"))
 android
 {
     namespace = "com.microsoft.mpss.tests"
-    compileSdk = mpssCompileApi
+    compileSdk
+    {
+        version = 1 < mpssCompileApi.size()
+            ? release(mpssCompileApiLevel) { minorApiLevel = mpssCompileApi[1] }
+            : release(mpssCompileApiLevel)
+    }
     buildToolsVersion = mpssBuildToolsVersion
 
     defaultConfig
     {
         applicationId = "com.microsoft.mpss.tests"
         minSdk = mpssMinApi
-        targetSdk = mpssCompileApi
+        targetSdk = mpssCompileApiLevel
         versionCode = 1
         versionName = "1.0"
     }

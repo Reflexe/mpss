@@ -521,7 +521,8 @@ cmake -P scripts/bootstrap_android_sdk.cmake
 
 Run this after installing Android's command-line tools and when the preset's SDK requirements
 change; normal builds do not install SDK packages. `CMAKE_SYSTEM_VERSION` sets the minimum
-runtime API, while `MPSS_ANDROID_COMPILE_API` selects the Java compile API.
+runtime API, while `MPSS_ANDROID_COMPILE_API` selects the SDK platform the Java sources compile
+against, written as the SDK names it, such as `36` or `37.0`.
 
 P-256 key creation first requests StrongBox and falls back to AndroidKeyStore when StrongBox is
 unavailable. Before API level 31, hardware-backed storage is reported as `Unknown Secure`; API
